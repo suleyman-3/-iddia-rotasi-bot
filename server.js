@@ -8,7 +8,6 @@ const required = ["BOT_TOKEN", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "ADM
 for (const key of required) {
   if (!process.env[key]) console.warn(`MISSING ENV: ${key}`);
 }
-
 if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
   throw new Error("SUPABASE_URL ve SUPABASE_SERVICE_ROLE_KEY Render Environment bölümünde tanımlanmalı.");
 }
@@ -51,9 +50,11 @@ async function tg(method, body) {
   if (!result.ok) throw new Error(result.description || `Telegram ${method} hatası`);
   return result;
 }
+
 async function say(chat_id, text, extra = {}) {
   return tg("sendMessage", { chat_id, text, parse_mode: "HTML", ...extra });
 }
+
 async function getUser(from) {
   const row = {
     telegram_id: String(from.id),
@@ -67,6 +68,7 @@ async function getUser(from) {
   if (error) throw error;
   return data;
 }
+
 async function findUserByTelegramId(id) {
   const { data, error } = await db.from("bot_users")
     .select("id,telegram_id,username,first_name,balance,is_blocked")
@@ -74,10 +76,20 @@ async function findUserByTelegramId(id) {
   if (error) throw error;
   return data;
 }
+
 function safe(value) {
   return String(value ?? "").replace(/[&<>"']/g, ch => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   }[ch]));
+}
+
+function matchContent(match) {
+  const parts = [];
+  if (match.prediction) parts.push(`🎯 <b>Tahmin:</b> ${safe(match.prediction)}`);
+  if (match.analysis_comment) parts.push(`📝 <b>Yorum:</b> ${safe(match.analysis_comment)}`);
+  if (match.odds) parts.push(`📈 <b>Oran:</b> ${safe(match.odds)}`);
+  if (!parts.length && match.locked_content) parts.push(safe(match.locked_content));
+  return parts.join("\n\n") || "Bu maç için henüz içerik girilmemiş.";
 }
 
 async function handleMessage(msg) {
@@ -116,18 +128,28 @@ async function handleMessage(msg) {
 
     if (text === "🔒 Kilitli Maçlar" || text === "/maclar") {
       const { data, error } = await db.from("matches")
-        .select("id,title,match_date,coin_price,is_active")
-        .eq("is_active", true).order("match_date", { ascending: true });
+        .select("id,title,match_name,match_date,coin_price,is_active,prediction,analysis_comment,odds,locked_content,result_status")
+        .eq("is_active", true).eq("result_status", "pending")
+        .order("match_date", { ascending: true });
       if (error) throw error;
       if (!data?.length) {
         await say(chatId, "Şu anda satışta maç analizi bulunmuyor.", { reply_markup: menu });
         return;
       }
+
       for (const match of data) {
-        const dateText = match.match_date ? `\n🗓 ${new Date(match.match_date).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" })}` : "";
-        await say(chatId, `⚽ <b>${safe(match.title)}</b>${dateText}\n🪙 Açma bedeli: <b>${match.coin_price} jeton</b>`, {
-          reply_markup: { inline_keyboard: [[{ text: "🔓 Analizi Aç", callback_data: `unlock:${match.id}` }]] }
-        });
+        const dateText = match.match_date
+          ? `\n🗓 ${new Date(match.match_date).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" })}`
+          : "";
+        const heading = `⚽ <b>${safe(match.title)}</b>\n🏟 ${safe(match.match_name || "Maç adı belirtilmedi")}${dateText}`;
+
+        if (Number(match.coin_price) === 0) {
+          await say(chatId, `${heading}\n\n${matchContent(match)}\n\n🟢 <b>Ücretsiz analiz</b>`, { reply_markup: menu });
+        } else {
+          await say(chatId, `${heading}\n\n🔒 <b>Analiz kilitli</b>\n🪙 Tüm analizi açma bedeli: <b>${match.coin_price} jeton</b>`, {
+            reply_markup: { inline_keyboard: [[{ text: `🔓 Tüm analizi aç · ${match.coin_price} jeton`, callback_data: `unlock:${match.id}` }]] }
+          });
+        }
       }
       return;
     }
@@ -178,7 +200,9 @@ async function handleMessage(msg) {
     await say(chatId, "Menüden bir işlem seçebilirsin.", { reply_markup: menu });
   } catch (error) {
     console.error("BOT MESSAGE ERROR:", error);
-    try { await say(chatId, "Bir hata oluştu. Biraz sonra tekrar dene veya destek için @" + adminUser + " hesabına yaz.", { reply_markup: menu }); } catch {}
+    try {
+      await say(chatId, "Bir hata oluştu. Biraz sonra tekrar dene veya destek için @" + adminUser + " hesabına yaz.", { reply_markup: menu });
+    } catch {}
   }
 }
 
@@ -196,20 +220,32 @@ async function handleCallback(query) {
     if (error) throw error;
 
     if (data?.success) {
-      await tg("answerCallbackQuery", { callback_query_id: query.id, text: data.already_unlocked ? "Analiz zaten açık." : "Analiz açıldı." });
+      await tg("answerCallbackQuery", {
+        callback_query_id: query.id,
+        text: data.already_unlocked ? "Analiz zaten açık." : "Analiz açıldı."
+      });
       await say(query.message.chat.id,
         `🔓 <b>${data.already_unlocked ? "Daha önce açtığın analiz" : "Analiz açıldı"}</b>\n\n${safe(data.content)}\n\n🪙 Kalan bakiye: <b>${data.balance} jeton</b>`,
         { reply_markup: menu }
       );
     } else {
-      await tg("answerCallbackQuery", { callback_query_id: query.id, text: data?.message || "İşlem yapılamadı.", show_alert: true });
+      await tg("answerCallbackQuery", {
+        callback_query_id: query.id,
+        text: data?.message || "İşlem yapılamadı.",
+        show_alert: true
+      });
       if (data?.message === "Yetersiz jeton") {
-        await say(query.message.chat.id, `Yeterli jetonun yok.\nGerekli: ${data.required}\nEksik: ${data.missing}\n\nJeton satın almak için menüdeki 🛒 Jeton Satın Al bölümünü kullan.`, { reply_markup: menu });
+        await say(query.message.chat.id,
+          `Yeterli jetonun yok.\nGerekli: ${data.required}\nEksik: ${data.missing}\n\nJeton satın almak için menüdeki 🛒 Jeton Satın Al bölümünü kullan.`,
+          { reply_markup: menu }
+        );
       }
     }
   } catch (error) {
     console.error("BOT CALLBACK ERROR:", error);
-    try { await tg("answerCallbackQuery", { callback_query_id: query.id, text: "İşlem sırasında hata oluştu.", show_alert: true }); } catch {}
+    try {
+      await tg("answerCallbackQuery", { callback_query_id: query.id, text: "İşlem sırasında hata oluştu.", show_alert: true });
+    } catch {}
   }
 }
 
@@ -271,14 +307,12 @@ app.post("/admin/coins", adminAuth, async (req, res) => {
   if (!telegramId || !Number.isSafeInteger(amount) || amount === 0) {
     return res.status(400).json({ error: "Telegram kullanıcı ID'si ve sıfırdan farklı tam sayı jeton miktarı gerekli." });
   }
-
   const { data: user, error: userError } = await db.from("bot_users")
     .select("id,balance").eq("telegram_id", telegramId).single();
   if (userError || !user) return res.status(404).json({ error: "Kullanıcı bulunamadı. Önce botta /start komutunu kullanmalı." });
 
   const newBalance = Number(user.balance || 0) + amount;
   if (newBalance < 0) return res.status(400).json({ error: "Bakiye eksiye düşemez." });
-
   const { error: updateError } = await db.from("bot_users")
     .update({ balance: newBalance, updated_at: new Date().toISOString() }).eq("id", user.id);
   if (updateError) return res.status(500).json({ error: updateError.message });
@@ -298,25 +332,65 @@ app.post("/admin/coins", adminAuth, async (req, res) => {
 });
 
 app.post("/admin/matches", adminAuth, async (req, res) => {
-  const { id, title, description, locked_content, coin_price, match_date, is_active = true } = req.body || {};
-  if (!String(title || "").trim() || !Number.isSafeInteger(Number(coin_price)) || Number(coin_price) < 0) {
-    return res.status(400).json({ error: "Maç başlığı ve sıfır veya daha büyük tam sayı jeton fiyatı gerekli." });
+  const body = req.body || {};
+  const id = body.id || null;
+  const title = String(body.title || "").trim();
+  const matchName = String(body.match_name || "").trim();
+  const prediction = String(body.prediction || "").trim();
+  const analysisComment = String(body.analysis_comment || "").trim();
+  const odds = String(body.odds || "").trim();
+  const price = Number(body.coin_price);
+
+  if (!title || !matchName) {
+    return res.status(400).json({ error: "Maç başlığı ve maç adı zorunludur." });
   }
-  const content = String(locked_content ?? description ?? "").trim();
-  if (!content) return res.status(400).json({ error: "Kilitli analiz içeriği boş olamaz." });
+  if (!prediction || !Number.isSafeInteger(price) || price < 0) {
+    return res.status(400).json({ error: "Tahmin içeriği ve geçerli jeton fiyatı gerekli. Ücretsiz maç için 0 seç." });
+  }
+
+  const combined = [
+    `🎯 TAHMİN\n${prediction}`,
+    analysisComment ? `📝 YORUM\n${analysisComment}` : "",
+    odds ? `📈 ORAN\n${odds}` : ""
+  ].filter(Boolean).join("\n\n");
+
   const payload = {
-    title: String(title).trim(),
-    description: String(description ?? content),
-    locked_content: content,
-    coin_price: Number(coin_price),
-    match_date: match_date || null,
-    is_active: Boolean(is_active),
+    title,
+    match_name: matchName,
+    prediction,
+    analysis_comment: analysisComment,
+    odds,
+    description: combined,
+    locked_content: combined,
+    coin_price: price,
+    match_date: body.match_date || null,
+    is_active: body.is_active !== false,
+    result_status: "pending",
+    result_updated_at: null,
     updated_at: new Date().toISOString()
   };
+
   const query = id
     ? db.from("matches").update(payload).eq("id", id)
     : db.from("matches").insert(payload);
+
   const { error } = await query;
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+app.post("/admin/matches/result", adminAuth, async (req, res) => {
+  const id = String(req.body?.id || "");
+  const resultStatus = String(req.body?.result_status || "");
+  if (!id || !["won", "lost"].includes(resultStatus)) {
+    return res.status(400).json({ error: "Maç ve geçerli sonuç (won/lost) seçilmelidir." });
+  }
+  const { error } = await db.from("matches").update({
+    result_status: resultStatus,
+    is_active: false,
+    result_updated_at: new Date().toISOString(),
+    updated_at: new Date().toISOString()
+  }).eq("id", id);
   if (error) return res.status(500).json({ error: error.message });
   res.json({ ok: true });
 });
@@ -324,7 +398,8 @@ app.post("/admin/matches", adminAuth, async (req, res) => {
 app.post("/admin/matches/delete", adminAuth, async (req, res) => {
   const id = String(req.body?.id || "");
   if (!id) return res.status(400).json({ error: "Maç ID gerekli." });
-  const { error } = await db.from("matches").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);
+  const { error } = await db.from("matches")
+    .update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);
   if (error) return res.status(500).json({ error: error.message });
   res.json({ ok: true });
 });
@@ -369,3 +444,4 @@ app.post("/setup-webhook", adminAuth, async (_req, res) => {
 
 const port = Number(process.env.PORT || 3000);
 app.listen(port, () => console.log(`Iddia Rotasi listening on ${port}`));
+                
