@@ -127,6 +127,9 @@ function render(tab) {
             <b>${esc(m.title)}</b> · ${esc(m.match_name || "")}<br>
             ${resultLabel(m.result_status)}
             <small> · ${m.result_updated_at ? new Date(m.result_updated_at).toLocaleString("tr-TR") : ""}</small>
+            <div class="actions">
+              <button class="danger" data-remove-match="${esc(m.id)}">Sil</button>
+            </div>
           </div>`).join("") || "<p>Henüz sonuçlanan maç yok.</p>"}
       </div>`;
 
@@ -142,6 +145,9 @@ function render(tab) {
     c.querySelectorAll("[data-deactivate]").forEach(button => button.onclick = () => deactivateMatch(button.dataset.deactivate));
     c.querySelectorAll("[data-result]").forEach(button => button.onclick = () =>
       setMatchResult(button.dataset.id, button.dataset.result)
+    );
+    c.querySelectorAll("[data-remove-match]").forEach(button => button.onclick = () =>
+      removeMatch(button.dataset.removeMatch)
     );
   }
 
@@ -181,8 +187,15 @@ function render(tab) {
       <button id="webhookBtn">Botu Telegram'a bağla</button><p id="msg"></p>
       <p class="muted">Shopier ödemeleri şimdilik manuel kontrol edilir. Ödeme sonrası kullanıcıyı Kullanıcılar bölümünden bulup Genel Bakış'tan jeton ekleyebilirsin.</p>
       <p>Bot: <b>@iddiarotasiasistan_bot</b><br>Destek: <b>@${esc("suskunkartal")}</b></p>
+    </div>
+    <div class="card"><h2>📢 Anlık Telegram bildirimi</h2>
+      <p class="muted">Mesaj, botu daha önce başlatmış ve engellenmemiş kullanıcılara gönderilir.</p>
+      <label>Bildirim mesajı<textarea id="broadcastText" rows="5" maxlength="4000" placeholder="Kullanıcılara göndermek istediğin duyuruyu yaz..."></textarea></label>
+      <button id="broadcastBtn">Tüm kullanıcılara gönder</button>
+      <p id="broadcastMsg"></p>
     </div>`;
     $("webhookBtn").onclick = setupWebhook;
+    $("broadcastBtn").onclick = sendBroadcast;
   }
 
   if (tab === "orders") {
@@ -276,6 +289,38 @@ async function deactivateMatch(id) {
   catch (error) { alert(error.message); }
 }
 
+async function removeMatch(id) {
+  if (!confirm("Bu sonuçlanmış maç kalıcı olarak silinsin mi? Bu işlem geri alınamaz.")) return;
+  try {
+    await api("/admin/matches/remove", { id });
+    await load("matches");
+    notice("Maç arşivden silindi.");
+  } catch (error) { alert(error.message); }
+}
+
+async function sendBroadcast() {
+  const message = $("broadcastText").value.trim();
+  if (!message) {
+    $("broadcastMsg").textContent = "Önce bildirim mesajını yaz.";
+    return;
+  }
+  if (!confirm("Bu bildirim botu başlatmış tüm engellenmemiş kullanıcılara gönderilsin mi?")) return;
+  const button = $("broadcastBtn");
+  button.disabled = true;
+  button.textContent = "Gönderiliyor...";
+  $("broadcastMsg").textContent = "Gönderim başladı. Lütfen paneli kapatma.";
+  try {
+    const result = await api("/admin/broadcast", { message });
+    $("broadcastMsg").textContent = `Gönderim tamamlandı. Başarılı: ${result.sent} · Başarısız: ${result.failed} · Toplam: ${result.total}`;
+    $("broadcastText").value = "";
+  } catch (error) {
+    $("broadcastMsg").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Tüm kullanıcılara gönder";
+  }
+}
+
 async function makeCode() {
   try {
     const expiry = $("expiry").value;
@@ -308,4 +353,4 @@ document.querySelectorAll("nav button").forEach(button => {
     load(tab).catch(error => alert(error.message));
   };
 });
-                                   
+  
