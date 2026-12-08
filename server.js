@@ -485,4 +485,27 @@ app.post("/admin/codes", adminAuth, async (req, res) => {
 });
 
 app.post("/admin/codes/toggle", adminAuth, async (req, res) => {
-  cons
+  const id = String(req.body?.id || "");
+  const isActive = Boolean(req.body?.is_active);
+  if (!id) return res.status(400).json({ error: "Kod ID gerekli." });
+  const { error } = await db.from("redeem_codes").update({ is_active: isActive }).eq("id", id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+app.post("/setup-webhook", adminAuth, async (_req, res) => {
+  try {
+    if (!appUrl) return res.status(400).json({ error: "APP_URL Render Environment bölümünde tanımlı değil." });
+    const result = await tg("setWebhook", {
+      url: `${appUrl}/telegram/webhook`,
+      drop_pending_updates: true,
+      allowed_updates: ["message", "callback_query"]
+    });
+    res.json({ ok: true, telegram: result.result, message: "Telegram webhook bağlantısı kuruldu." });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+const port = Number(process.env.PORT || 3000);
+app.listen(port, () => console.log(`Iddia Rotasi listening on ${port}`));
