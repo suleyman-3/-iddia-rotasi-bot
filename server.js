@@ -1,0 +1,371 @@
+import express from "express";
+import { createClient } from "@supabase/supabase-js";
+import crypto from "node:crypto";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const required = ["BOT_TOKEN", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "ADMIN_PASSWORD", "APP_URL"];
+for (const key of required) {
+  if (!process.env[key]) console.warn(`MISSING ENV: ${key}`);
+}
+
+if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+  throw new Error("SUPABASE_URL ve SUPABASE_SERVICE_ROLE_KEY Render Environment bölümünde tanımlanmalı.");
+}
+
+const app = express();
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+app.use(express.json({ limit: "1mb" }));
+app.use(express.static(__dirname));
+
+const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+const token = process.env.BOT_TOKEN || "";
+const telegramApi = `https://api.telegram.org/bot${token}`;
+const adminUser = (process.env.ADMIN_TELEGRAM || "suskunkartal").replace(/^@/, "");
+const appUrl = (process.env.APP_URL || "").replace(/\/$/, "");
+
+const packages = [
+  { key: "kesif", name: "Keşif Paketi", coins: 200, url: process.env.SHOPIER_KESIF },
+  { key: "pro", name: "Pro Paket", coins: 500, url: process.env.SHOPIER_PRO },
+  { key: "efsane", name: "Efsane Paket", coins: 1500, url: process.env.SHOPIER_EFSANE }
+];
+
+const menu = {
+  keyboard: [
+    [{ text: "🎡 Şans Çarkı" }, { text: "🪙 Jeton Cüzdanım" }],
+    [{ text: "🔒 Kilitli Maçlar" }, { text: "🎟️ Kod Gir" }],
+    [{ text: "🛒 Jeton Satın Al" }, { text: "🔔 Bildirimler" }],
+    [{ text: "💬 Destek" }]
+  ],
+  resize_keyboard: true
+};
+
+async function tg(method, body) {
+  if (!token) throw new Error("BOT_TOKEN eksik.");
+  const response = await fetch(`${telegramApi}/${method}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const result = await response.json();
+  if (!result.ok) throw new Error(result.description || `Telegram ${method} hatası`);
+  return result;
+}
+async function say(chat_id, text, extra = {}) {
+  return tg("sendMessage", { chat_id, text, parse_mode: "HTML", ...extra });
+}
+async function getUser(from) {
+  const row = {
+    telegram_id: String(from.id),
+    username: from.username || null,
+    first_name: from.first_name || null
+  };
+  const { data, error } = await db.from("bot_users")
+    .upsert(row, { onConflict: "telegram_id" })
+    .select("id,telegram_id,username,first_name,balance,is_blocked")
+    .single();
+  if (error) throw error;
+  return data;
+}
+async function findUserByTelegramId(id) {
+  const { data, error } = await db.from("bot_users")
+    .select("id,telegram_id,username,first_name,balance,is_blocked")
+    .eq("telegram_id", String(id)).single();
+  if (error) throw error;
+  return data;
+}
+function safe(value) {
+  return String(value ?? "").replace(/[&<>"']/g, ch => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[ch]));
+}
+
+async function handleMessage(msg) {
+  if (!msg?.chat || msg.chat.type !== "private" || !msg.from) return;
+  const chatId = msg.chat.id;
+  const text = (msg.text || "").trim();
+
+  try {
+    const user = await getUser(msg.from);
+    if (user.is_blocked) {
+      await say(chatId, "Hesabın şu anda kullanıma kapalı. Destek için @" + adminUser + " hesabına yaz.");
+      return;
+    }
+
+    if (text === "/start") {
+      await say(chatId, "👋 <b>İddia Rotası'na hoş geldin!</b>\n\nJeton biriktir, kilitli maç analizlerini aç ve haftalık şans çarkını çevir.", { reply_markup: menu });
+      return;
+    }
+
+    if (text === "🎡 Şans Çarkı" || text === "/cark") {
+      const { data, error } = await db.rpc("spin_weekly_wheel", { p_user_id: user.id });
+      if (error) throw error;
+      if (data?.success) {
+        await say(chatId, `🎉 Tebrikler! <b>${data.reward} jeton</b> kazandın!\n🪙 Yeni bakiyen: <b>${data.balance}</b>`, { reply_markup: menu });
+      } else {
+        await say(chatId, `⏳ ${safe(data?.message || "Bu haftaki çark hakkın henüz yenilenmedi.")}`, { reply_markup: menu });
+      }
+      return;
+    }
+
+    if (text === "🪙 Jeton Cüzdanım" || text === "/cuzdan") {
+      const current = await findUserByTelegramId(msg.from.id);
+      await say(chatId, `🪙 Cüzdan bakiyen: <b>${current.balance} jeton</b>`, { reply_markup: menu });
+      return;
+    }
+
+    if (text === "🔒 Kilitli Maçlar" || text === "/maclar") {
+      const { data, error } = await db.from("matches")
+        .select("id,title,match_date,coin_price,is_active")
+        .eq("is_active", true).order("match_date", { ascending: true });
+      if (error) throw error;
+      if (!data?.length) {
+        await say(chatId, "Şu anda satışta maç analizi bulunmuyor.", { reply_markup: menu });
+        return;
+      }
+      for (const match of data) {
+        const dateText = match.match_date ? `\n🗓 ${new Date(match.match_date).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" })}` : "";
+        await say(chatId, `⚽ <b>${safe(match.title)}</b>${dateText}\n🪙 Açma bedeli: <b>${match.coin_price} jeton</b>`, {
+          reply_markup: { inline_keyboard: [[{ text: "🔓 Analizi Aç", callback_data: `unlock:${match.id}` }]] }
+        });
+      }
+      return;
+    }
+
+    if (text === "🎟️ Kod Gir") {
+      await say(chatId, "Hediye kodunu şu formatta gönder:\n<code>/kod KODUNUZ</code>", { reply_markup: menu });
+      return;
+    }
+
+    if (text.startsWith("/kod ")) {
+      const { data, error } = await db.rpc("redeem_gift_code", {
+        p_user_id: user.id,
+        p_code: text.slice(5).trim()
+      });
+      if (error) throw error;
+      if (data?.success) {
+        await say(chatId, `✅ Kod kullanıldı! <b>${data.reward} jeton</b> eklendi.\nYeni bakiyen: <b>${data.balance}</b>`, { reply_markup: menu });
+      } else {
+        await say(chatId, `❌ ${safe(data?.message || "Kod kullanılamadı.")}`, { reply_markup: menu });
+      }
+      return;
+    }
+
+    if (text === "🛒 Jeton Satın Al") {
+      const rows = packages.filter(p => p.url).map(p => [{ text: `${p.name} · ${p.coins} jeton`, url: p.url }]);
+      if (!rows.length) {
+        await say(chatId, "Satın alma bağlantıları henüz tanımlanmamış. Destek: @" + adminUser, { reply_markup: menu });
+      } else {
+        await say(chatId, "Satın almak istediğin paketi seç. Ödeme sonrası jetonun yönetici tarafından hesabına eklenecek.", {
+          reply_markup: { inline_keyboard: rows }
+        });
+      }
+      return;
+    }
+
+    if (text === "🔔 Bildirimler") {
+      await say(chatId, "Yeni maç ve duyurular için kanalımızı takip edebilirsin: @iddiarotasitv", { reply_markup: menu });
+      return;
+    }
+
+    if (text === "💬 Destek") {
+      await say(chatId, `Destek için yöneticimize yazabilirsin: @${adminUser}`, {
+        reply_markup: { inline_keyboard: [[{ text: "💬 Yöneticiye yaz", url: `https://t.me/${adminUser}` }]] }
+      });
+      return;
+    }
+
+    await say(chatId, "Menüden bir işlem seçebilirsin.", { reply_markup: menu });
+  } catch (error) {
+    console.error("BOT MESSAGE ERROR:", error);
+    try { await say(chatId, "Bir hata oluştu. Biraz sonra tekrar dene veya destek için @" + adminUser + " hesabına yaz.", { reply_markup: menu }); } catch {}
+  }
+}
+
+async function handleCallback(query) {
+  if (!query?.data || !query.from || !query.message) return;
+  const [action, matchId] = String(query.data).split(":");
+  if (action !== "unlock") return;
+
+  try {
+    const user = await findUserByTelegramId(query.from.id);
+    const { data, error } = await db.rpc("open_locked_match", {
+      p_user_id: user.id,
+      p_match_id: matchId
+    });
+    if (error) throw error;
+
+    if (data?.success) {
+      await tg("answerCallbackQuery", { callback_query_id: query.id, text: data.already_unlocked ? "Analiz zaten açık." : "Analiz açıldı." });
+      await say(query.message.chat.id,
+        `🔓 <b>${data.already_unlocked ? "Daha önce açtığın analiz" : "Analiz açıldı"}</b>\n\n${safe(data.content)}\n\n🪙 Kalan bakiye: <b>${data.balance} jeton</b>`,
+        { reply_markup: menu }
+      );
+    } else {
+      await tg("answerCallbackQuery", { callback_query_id: query.id, text: data?.message || "İşlem yapılamadı.", show_alert: true });
+      if (data?.message === "Yetersiz jeton") {
+        await say(query.message.chat.id, `Yeterli jetonun yok.\nGerekli: ${data.required}\nEksik: ${data.missing}\n\nJeton satın almak için menüdeki 🛒 Jeton Satın Al bölümünü kullan.`, { reply_markup: menu });
+      }
+    }
+  } catch (error) {
+    console.error("BOT CALLBACK ERROR:", error);
+    try { await tg("answerCallbackQuery", { callback_query_id: query.id, text: "İşlem sırasında hata oluştu.", show_alert: true }); } catch {}
+  }
+}
+
+app.post("/telegram/webhook", async (req, res) => {
+  res.sendStatus(200);
+  const update = req.body;
+  if (update?.message) await handleMessage(update.message);
+  if (update?.callback_query) await handleCallback(update.callback_query);
+});
+
+function adminAuth(req, res, next) {
+  const header = req.headers.authorization || "";
+  const supplied = header.startsWith("Bearer ") ? header.slice(7) : "";
+  const expected = process.env.ADMIN_PASSWORD || "";
+  const a = Buffer.from(supplied), b = Buffer.from(expected);
+  if (!expected || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(401).json({ error: "Oturum süresi geçersiz. Yeniden giriş yap." });
+  }
+  next();
+}
+
+app.get("/health", (_req, res) => res.json({ ok: true, service: "iddia-rotasi" }));
+
+app.post("/admin/login", (req, res) => {
+  const supplied = String(req.body?.password || "");
+  const expected = process.env.ADMIN_PASSWORD || "";
+  const a = Buffer.from(supplied), b = Buffer.from(expected);
+  if (!expected || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(401).json({ error: "Yönetici şifresi hatalı." });
+  }
+  res.json({ token: supplied });
+});
+
+app.get("/admin/data", adminAuth, async (_req, res) => {
+  const [users, matches, transactions, codes, packagesResult, orders] = await Promise.all([
+    db.from("bot_users").select("*").order("created_at", { ascending: false }).limit(500),
+    db.from("matches").select("*").order("created_at", { ascending: false }).limit(300),
+    db.from("wallet_transactions").select("*").order("created_at", { ascending: false }).limit(300),
+    db.from("redeem_codes").select("*").order("created_at", { ascending: false }).limit(300),
+    db.from("shopier_packages").select("*").order("display_order"),
+    db.from("payment_orders").select("*").order("created_at", { ascending: false }).limit(200)
+  ]);
+  const failed = [users, matches, transactions, codes, packagesResult, orders].find(x => x.error);
+  if (failed) return res.status(500).json({ error: failed.error.message });
+  res.json({
+    users: users.data || [],
+    matches: matches.data || [],
+    transactions: transactions.data || [],
+    codes: codes.data || [],
+    packages: packagesResult.data || [],
+    orders: orders.data || []
+  });
+});
+
+app.post("/admin/coins", adminAuth, async (req, res) => {
+  const telegramId = String(req.body?.telegram_id || "").trim();
+  const amount = Number(req.body?.amount);
+  const description = String(req.body?.note || "Yönetici bakiye işlemi").slice(0, 500);
+  if (!telegramId || !Number.isSafeInteger(amount) || amount === 0) {
+    return res.status(400).json({ error: "Telegram kullanıcı ID'si ve sıfırdan farklı tam sayı jeton miktarı gerekli." });
+  }
+
+  const { data: user, error: userError } = await db.from("bot_users")
+    .select("id,balance").eq("telegram_id", telegramId).single();
+  if (userError || !user) return res.status(404).json({ error: "Kullanıcı bulunamadı. Önce botta /start komutunu kullanmalı." });
+
+  const newBalance = Number(user.balance || 0) + amount;
+  if (newBalance < 0) return res.status(400).json({ error: "Bakiye eksiye düşemez." });
+
+  const { error: updateError } = await db.from("bot_users")
+    .update({ balance: newBalance, updated_at: new Date().toISOString() }).eq("id", user.id);
+  if (updateError) return res.status(500).json({ error: updateError.message });
+
+  const { error: txError } = await db.from("wallet_transactions").insert({
+    user_id: user.id,
+    amount,
+    balance_after: newBalance,
+    transaction_type: amount > 0 ? "admin_credit" : "admin_debit",
+    description
+  });
+  if (txError) {
+    console.error("TRANSACTION INSERT ERROR:", txError);
+    return res.status(500).json({ error: "Bakiye güncellendi ancak hareket kaydı yazılamadı: " + txError.message });
+  }
+  res.json({ ok: true, balance: newBalance });
+});
+
+app.post("/admin/matches", adminAuth, async (req, res) => {
+  const { id, title, description, locked_content, coin_price, match_date, is_active = true } = req.body || {};
+  if (!String(title || "").trim() || !Number.isSafeInteger(Number(coin_price)) || Number(coin_price) < 0) {
+    return res.status(400).json({ error: "Maç başlığı ve sıfır veya daha büyük tam sayı jeton fiyatı gerekli." });
+  }
+  const content = String(locked_content ?? description ?? "").trim();
+  if (!content) return res.status(400).json({ error: "Kilitli analiz içeriği boş olamaz." });
+  const payload = {
+    title: String(title).trim(),
+    description: String(description ?? content),
+    locked_content: content,
+    coin_price: Number(coin_price),
+    match_date: match_date || null,
+    is_active: Boolean(is_active),
+    updated_at: new Date().toISOString()
+  };
+  const query = id
+    ? db.from("matches").update(payload).eq("id", id)
+    : db.from("matches").insert(payload);
+  const { error } = await query;
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+app.post("/admin/matches/delete", adminAuth, async (req, res) => {
+  const id = String(req.body?.id || "");
+  if (!id) return res.status(400).json({ error: "Maç ID gerekli." });
+  const { error } = await db.from("matches").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+app.post("/admin/codes", adminAuth, async (req, res) => {
+  const code = String(req.body?.code || "").trim().toUpperCase();
+  const coins = Number(req.body?.coins);
+  const maxUses = Number(req.body?.max_uses ?? 1);
+  const expiresAt = req.body?.expires_at || null;
+  if (!code || !Number.isSafeInteger(coins) || coins < 1 || !Number.isSafeInteger(maxUses) || maxUses < 1) {
+    return res.status(400).json({ error: "Kod, pozitif jeton miktarı ve kullanım limiti gerekli." });
+  }
+  const { error } = await db.from("redeem_codes").insert({
+    code, coin_amount: coins, max_uses: maxUses, expires_at: expiresAt, is_active: true
+  });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+app.post("/admin/codes/toggle", adminAuth, async (req, res) => {
+  const id = String(req.body?.id || "");
+  const isActive = Boolean(req.body?.is_active);
+  if (!id) return res.status(400).json({ error: "Kod ID gerekli." });
+  const { error } = await db.from("redeem_codes").update({ is_active: isActive }).eq("id", id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+app.post("/setup-webhook", adminAuth, async (_req, res) => {
+  try {
+    if (!appUrl) return res.status(400).json({ error: "APP_URL Render Environment bölümünde tanımlı değil." });
+    const result = await tg("setWebhook", {
+      url: `${appUrl}/telegram/webhook`,
+      drop_pending_updates: true,
+      allowed_updates: ["message", "callback_query"]
+    });
+    res.json({ ok: true, telegram: result.result, message: "Telegram webhook bağlantısı kuruldu." });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+const port = Number(process.env.PORT || 3000);
+app.listen(port, () => console.log(`Iddia Rotasi listening on ${port}`));

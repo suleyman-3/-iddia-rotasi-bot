@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>İddia Rotası Yönetim</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main>
+    <header><h1>İddia Rotası</h1><p>Telegram Bot Yönetim Paneli</p></header>
+    <section id="login" class="panel">
+      <h2>Yönetici Girişi</h2>
+      <input id="password" type="password" placeholder="Yönetici şifresi" autocomplete="current-password">
+      <button id="loginBtn">Giriş yap</button>
+      <p id="loginMsg"></p>
+    </section>
+    <section id="app" hidden>
+      <nav>
+        <button data-tab="overview">Genel Bakış</button>
+        <button data-tab="matches">Maçlar</button>
+        <button data-tab="users">Kullanıcılar</button>
+        <button data-tab="codes">Hediye Kodları</button>
+        <button data-tab="orders">Ödemeler</button>
+        <button data-tab="settings">Bot Bağlantısı</button>
+      </nav>
+      <div id="content"></div>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
