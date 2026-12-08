@@ -9,7 +9,7 @@ for (const k of required) if (!process.env[k]) console.warn(`MISSING ENV: ${k}`)
 const app = express();
 app.use(express.json({limit:"1mb"}));
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-app.use(express.static(path.join(__dirname,"../public")));
+app.use(express.static(__dirname));
 const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
 const token = process.env.BOT_TOKEN;
 const api = `https://api.telegram.org/bot${token}`;
