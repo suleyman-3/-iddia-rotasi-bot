@@ -166,7 +166,7 @@ async function handleMessage(msg) {
       });
       if (error) throw error;
       if (data?.success) {
-        await say(chatId, `✅ Kod kullanıldı! <b>${data.reward} jeton</b> eklendi.\nYeni bakiyen: <b>${data.balance}</b>`, { reply_markup: menu });
+        await say(chatId, `✅ Kod kullanıldı! <b>${data.reward} jeton</b> eklendi.\nYeni bakiyen: <b>${data.balance} jeton</b>`, { reply_markup: menu });
       } else {
         await say(chatId, `❌ ${safe(data?.message || "Kod kullanılamadı.")}`, { reply_markup: menu });
       }
@@ -224,8 +224,20 @@ async function handleCallback(query) {
         callback_query_id: query.id,
         text: data.already_unlocked ? "Analiz zaten açık." : "Analiz açıldı."
       });
+
+      // Analiz ve bakiye tek Telegram mesajında gönderilir.
+      const { data: match, error: matchError } = await db.from("matches")
+        .select("title,match_name,match_date,prediction,analysis_comment,odds,locked_content")
+        .eq("id", matchId).single();
+      if (matchError) throw matchError;
+
+      const dateText = match.match_date
+        ? `\n🗓 ${new Date(match.match_date).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" })}`
+        : "";
+      const heading = `⚽ <b>${safe(match.title)}</b>\n🏟 ${safe(match.match_name || "Maç adı belirtilmedi")}${dateText}`;
+      const content = matchContent(match);
       await say(query.message.chat.id,
-        `🔓 <b>${data.already_unlocked ? "Daha önce açtığın analiz" : "Analiz açıldı"}</b>\n\n${safe(data.content)}\n\n🪙 Kalan bakiye: <b>${data.balance} jeton</b>`,
+        `${heading}\n\n🔓 <b>${data.already_unlocked ? "Daha önce açtığın analiz" : "Analiz açıldı"}</b>\n\n${content}\n\n🪙 Kalan bakiye: <b>${data.balance} jeton</b>`,
         { reply_markup: menu }
       );
     } else {
@@ -395,6 +407,7 @@ app.post("/admin/matches/result", adminAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
+// Mevcut pasife alma işlemi korunur.
 app.post("/admin/matches/delete", adminAuth, async (req, res) => {
   const id = String(req.body?.id || "");
   if (!id) return res.status(400).json({ error: "Maç ID gerekli." });
@@ -402,6 +415,58 @@ app.post("/admin/matches/delete", adminAuth, async (req, res) => {
     .update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);
   if (error) return res.status(500).json({ error: error.message });
   res.json({ ok: true });
+});
+
+// Arşivdeki sonuçlanmış maçı kalıcı olarak siler.
+app.post("/admin/matches/remove", adminAuth, async (req, res) => {
+  const id = String(req.body?.id || "");
+  if (!id) return res.status(400).json({ error: "Maç ID gerekli." });
+
+  const { data: match, error: findError } = await db.from("matches")
+    .select("id,result_status").eq("id", id).maybeSingle();
+  if (findError) return res.status(500).json({ error: findError.message });
+  if (!match) return res.status(404).json({ error: "Maç bulunamadı." });
+  if (!["won", "lost"].includes(match.result_status)) {
+    return res.status(400).json({ error: "Yalnızca sonuçlanmış arşiv maçları silinebilir." });
+  }
+
+  const { error } = await db.from("matches").delete().eq("id", id);
+  if (error) {
+    return res.status(500).json({
+      error: "Maç silinemedi. Bu maça bağlı açma kayıtları veritabanında silmeyi engelliyor olabilir: " + error.message
+    });
+  }
+  res.json({ ok: true });
+});
+
+// Botu başlatmış, engellenmemiş kullanıcılara duyuru gönderir.
+app.post("/admin/broadcast", adminAuth, async (req, res) => {
+  const message = String(req.body?.message || "").trim();
+  if (!message) return res.status(400).json({ error: "Bildirim mesajı boş olamaz." });
+  if (message.length > 4000) return res.status(400).json({ error: "Bildirim en fazla 4000 karakter olabilir." });
+  if (!token) return res.status(500).json({ error: "BOT_TOKEN tanımlı değil." });
+
+  const { data: users, error } = await db.from("bot_users")
+    .select("telegram_id").or("is_blocked.is.null,is_blocked.eq.false")
+    .order("created_at", { ascending: true }).limit(10000);
+  if (error) return res.status(500).json({ error: "Kullanıcılar alınamadı: " + error.message });
+
+  let sent = 0;
+  let failed = 0;
+  for (const user of (users || [])) {
+    try {
+      // Düz metin gönderilir; kullanıcı mesajındaki HTML karakterleri sorun çıkarmaz.
+      await tg("sendMessage", { chat_id: user.telegram_id, text: message });
+      sent++;
+    } catch (sendError) {
+      failed++;
+      console.warn("BROADCAST FAILED:", user.telegram_id, sendError.message);
+    }
+    // Telegram toplu mesaj hız sınırlarına yaklaşmamak için kısa bekleme.
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+
+  res.json({ ok: true, total: (users || []).length, sent, failed });
 });
 
 app.post("/admin/codes", adminAuth, async (req, res) => {
@@ -420,28 +485,4 @@ app.post("/admin/codes", adminAuth, async (req, res) => {
 });
 
 app.post("/admin/codes/toggle", adminAuth, async (req, res) => {
-  const id = String(req.body?.id || "");
-  const isActive = Boolean(req.body?.is_active);
-  if (!id) return res.status(400).json({ error: "Kod ID gerekli." });
-  const { error } = await db.from("redeem_codes").update({ is_active: isActive }).eq("id", id);
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ ok: true });
-});
-
-app.post("/setup-webhook", adminAuth, async (_req, res) => {
-  try {
-    if (!appUrl) return res.status(400).json({ error: "APP_URL Render Environment bölümünde tanımlı değil." });
-    const result = await tg("setWebhook", {
-      url: `${appUrl}/telegram/webhook`,
-      drop_pending_updates: true,
-      allowed_updates: ["message", "callback_query"]
-    });
-    res.json({ ok: true, telegram: result.result, message: "Telegram webhook bağlantısı kuruldu." });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-const port = Number(process.env.PORT || 3000);
-app.listen(port, () => console.log(`Iddia Rotasi listening on ${port}`));
-                
+  cons
