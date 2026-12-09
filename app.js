@@ -119,6 +119,49 @@ function render(tab) {
     $("reportCsv").onclick = exportDailyCsv;
   }
 
+  if (tab === "giveaways") {
+    c.innerHTML = `<div class="card"><h2>Çekiliş oluştur / düzenle</h2><input id="gid" type="hidden"><label>Başlık<input id="gtitle" placeholder="Haftanın çekilişi"></label><label>Ödül<input id="gprize" placeholder="Örn. 500 jeton"></label><label>Açıklama<textarea id="gdesc"></textarea></label><label>Bitiş tarihi<input id="gend" type="datetime-local"></label><label class="check"><input id="gchannel" type="checkbox" checked> Telegram kanal üyeliği zorunlu</label><button id="gsave">Kaydet</button><button class="secondary" id="gclear">Temizle</button><p id="msg"></p></div><div class="card"><h2>Çekilişler</h2>${(data.giveaways||[]).map(g=>`<div class="item"><b>${esc(g.title)}</b> · ${esc(g.prize)}<br><small>${esc(g.status)} · ${new Date(g.ends_at).toLocaleString("tr-TR")}</small><div class="actions"><button class="secondary" data-gedit="${g.id}">Düzenle</button><p>Katılımcı: ${(data.giveawayEntries||[]).filter(e=>e.giveaway_id===g.id).length}</p><details><summary>Katılımcı listesini göster (yalnızca yönetici)</summary>${(data.giveawayEntries||[]).filter(e=>e.giveaway_id===g.id).map(e=>`<div>${esc(e.bot_users?.first_name||e.bot_users?.username||e.user_id)} · ${esc(e.bot_users?.telegram_id||'')}</div>`).join('')||'Katılımcı yok.'}</details>${g.status==='active'?`<button class="secondary" data-gdraw="${g.id}">Kazananı belirle</button><button class="secondary" data-gcancel="${g.id}">Pasife al</button>`:''}<button class="danger" data-gdel="${g.id}">Sil</button></div></div>`).join('')||'<p>Henüz çekiliş yok.</p>'}</div>`;
+    $('gsave').onclick=async()=>{try{await api('/admin/giveaways',{id:$('gid').value||undefined,title:$('gtitle').value,prize:$('gprize').value,description:$('gdesc').value,ends_at:new Date($('gend').value).toISOString(),channel_required:$('gchannel').checked});await load('giveaways');notice('Çekiliş kaydedildi.')}catch(e){notice(e.message,true)}};
+    $('gclear').onclick=()=>{['gid','gtitle','gprize','gdesc','gend'].forEach(id=>$(id).value='');$('gchannel').checked=true};
+    c.querySelectorAll('[data-gedit]').forEach(b=>b.onclick=()=>{const g=data.giveaways.find(x=>x.id===b.dataset.gedit);$('gid').value=g.id;$('gtitle').value=g.title;$('gprize').value=g.prize;$('gdesc').value=g.description||'';$('gend').value=new Date(g.ends_at).toISOString().slice(0,16);$('gchannel').checked=g.channel_required;window.scrollTo(0,0)});
+    c.querySelectorAll('[data-gdraw]').forEach(b=>b.onclick=async()=>{if(!confirm('Rastgele kazanan belirlensin ve duyurulsun mu?'))return;try{const r=await api('/admin/giveaways/draw',{id:b.dataset.gdraw});alert(`Kazanan belirlendi. Katılımcı: ${r.participant_count}`);await load('giveaways')}catch(e){alert(e.message)}});
+    c.querySelectorAll('[data-gcancel]').forEach(b=>b.onclick=async()=>{if(confirm('Çekiliş pasife alınsın mı?')){await api('/admin/giveaways/status',{id:b.dataset.gcancel,status:'cancelled'});await load('giveaways')}});
+    c.querySelectorAll('[data-gdel]').forEach(b=>b.onclick=async()=>{if(confirm('Çekiliş ve katılımcıları kalıcı silinsin mi?')){await api('/admin/giveaways/delete',{id:b.dataset.gdel});await load('giveaways')}});
+  }
+
+  if (tab === "referrals") {
+    const qualified=(data.referrals||[]).filter(x=>x.is_qualified);
+    const counts={};qualified.forEach(x=>counts[x.referrer_user_id]=(counts[x.referrer_user_id]||0)+1);
+    const refReward=Number((data.featureSettings||[]).find(x=>x.setting_key==='referral_reward_coins')?.setting_value||100);
+    c.innerHTML=`<div class="card"><h2>Davet sistemi</h2><p>Yalnızca Telegram kanalına gerçekten yeni katılan ve davet bağlantısını kullanan kullanıcı sayılır. 10 geçerli davette bir kez ödül verilir.</p><label>10 davet ödülü (jeton)<input id="refReward" type="number" min="1" max="100000" value="${refReward}"></label><button id="saveRefReward">Ödülü kaydet</button><p>Doğrulanmış toplam davet: <b>${qualified.length}</b></p></div><div class="card"><h2>Davet kayıtları (özel yönetici görünümü)</h2>${Object.entries(counts).map(([id,n])=>{const u=data.users.find(x=>x.id===id);return `<div class="item">${esc(u?.first_name||u?.username||id)} · Telegram ${esc(u?.telegram_id||'')} · <b>${n}/10</b></div>`}).join('')||'<p>Henüz doğrulanmış davet yok.</p>'}</div>`;
+    $('saveRefReward').onclick=async()=>{try{const daily=Number((data.featureSettings||[]).find(x=>x.setting_key==='daily_reward_coins')?.setting_value||10);await api('/admin/feature-settings',{daily_reward_coins:daily,referral_reward_coins:Number($('refReward').value)});await load('referrals');notice('Davet ödülü kaydedildi')}catch(e){notice(e.message,true)}};
+  }
+
+  if (tab === "daily") {
+    const dailyReward=Number((data.featureSettings||[]).find(x=>x.setting_key==='daily_reward_coins')?.setting_value||10);
+    const refReward=Number((data.featureSettings||[]).find(x=>x.setting_key==='referral_reward_coins')?.setting_value||100);
+    c.innerHTML=`<div class="card"><h2>Günlük giriş ödülü</h2><p>Her kullanıcı Türkiye tarihine göre günde bir kez alabilir.</p><label>Günlük ödül miktarı (jeton)<input id="dailyReward" type="number" min="1" max="100000" value="${dailyReward}"></label><button id="saveDailyReward">Ödülü kaydet</button><p>Günlük ödül hareketleri Günlük Rapor sekmesinde görünür.</p></div>`;
+    $('saveDailyReward').onclick=async()=>{try{await api('/admin/feature-settings',{daily_reward_coins:Number($('dailyReward').value),referral_reward_coins:refReward});await load('daily');notice('Günlük ödül kaydedildi')}catch(e){notice(e.message,true)}};
+  }
+
+  if (tab === "tasks") {
+    c.innerHTML=`<div class="card"><h2>Sosyal görev oluştur / düzenle</h2><input id="tid" type="hidden"><label>Görev başlığı<input id="ttitle"></label><label>Talimatlar<textarea id="tinst"></textarea></label><label>Ödül jetonu<input id="treward" type="number" min="1" value="20"></label><label>Son tarih (isteğe bağlı)<input id="tend" type="datetime-local"></label><button id="tsave">Görevi kaydet</button><p id="msg"></p></div><div class="card"><h2>Görevler</h2>${(data.tasks||[]).map(t=>`<div class="item"><b>${esc(t.title)}</b> · ${t.reward} jeton · ${t.is_active?'Aktif':'Pasif'}<div class="actions"><button class="secondary" data-tedit="${t.id}">Düzenle</button><button class="secondary" data-ttoggle="${t.id}" data-active="${t.is_active}">${t.is_active?'Pasife al':'Aktifleştir'}</button><button class="danger" data-tdel="${t.id}">Sil</button></div></div>`).join('')||'<p>Görev yok.</p>'}</div><div class="card"><h2>Kanıt onayları</h2>${(data.submissions||[]).map(x=>`<div class="item"><b>${esc(x.bot_users?.first_name||x.bot_users?.username||x.user_id)}</b> · ${esc(x.bot_social_tasks?.title||'Görev')} · ${esc(x.status)}<p>${esc(x.proof)}</p>${x.status==='pending'?`<div class="actions"><button data-review="${x.id}" data-status="approved">Onayla ve ödüllendir</button><button class="danger" data-review="${x.id}" data-status="rejected">Reddet</button></div>`:''}</div>`).join('')||'<p>Bekleyen kanıt yok.</p>'}</div>`;
+    $('tsave').onclick=async()=>{try{await api('/admin/tasks',{id:$('tid').value||undefined,title:$('ttitle').value,instructions:$('tinst').value,reward:Number($('treward').value),ends_at:$('tend').value?new Date($('tend').value).toISOString():null});await load('tasks');notice('Görev kaydedildi')}catch(e){notice(e.message,true)}};
+    c.querySelectorAll('[data-tedit]').forEach(b=>b.onclick=()=>{const t=data.tasks.find(x=>x.id===b.dataset.tedit);$('tid').value=t.id;$('ttitle').value=t.title;$('tinst').value=t.instructions;$('treward').value=t.reward;$('tend').value=t.ends_at?new Date(t.ends_at).toISOString().slice(0,16):'';window.scrollTo(0,0)});
+    c.querySelectorAll('[data-ttoggle]').forEach(b=>b.onclick=async()=>{await api('/admin/tasks/status',{id:b.dataset.ttoggle,is_active:b.dataset.active!=='true'});await load('tasks')});
+    c.querySelectorAll('[data-tdel]').forEach(b=>b.onclick=async()=>{if(confirm('Görev ve başvuruları silinsin mi?')){await api('/admin/tasks/delete',{id:b.dataset.tdel});await load('tasks')}});
+    c.querySelectorAll('[data-review]').forEach(b=>b.onclick=async()=>{try{await api('/admin/tasks/review',{id:b.dataset.review,status:b.dataset.status});await load('tasks')}catch(e){alert(e.message)}});
+  }
+
+  if (tab === "contests") {
+    c.innerHTML=`<div class="card"><h2>Tahmin yarışması oluştur / düzenle</h2><input id="cid" type="hidden"><label>Başlık<input id="ctitle"></label><label>Maç adı<input id="cmatch"></label><label>Açıklama<textarea id="cinst"></textarea></label><label>Kapanış tarihi<input id="cend" type="datetime-local"></label><label>Doğru tahmin ödülü<input id="creward" type="number" min="0" value="25"></label><button id="csave">Yarışmayı kaydet</button><p id="msg"></p></div><div class="card"><h2>Yarışmalar</h2>${(data.contests||[]).map(x=>`<div class="item"><b>${esc(x.title)}</b> · ${esc(x.match_name)} · ${esc(x.status)}<p>${(data.entries||[]).filter(e=>e.contest_id===x.id).length} katılımcı</p><button class="secondary" data-cedit="${x.id}">Düzenle</button>${x.status!=='completed'?`<label>Doğru tahmin<input id="result-${x.id}" placeholder="Örn. 2-1"></label><div class="actions"><button data-cfinish="${x.id}">Sonuçlandır ve ödüllendir</button><button class="secondary" data-cclose="${x.id}">Kapat</button></div>`:''}<button class="danger" data-cdel="${x.id}">Sil</button></div>`).join('')||'<p>Yarışma yok.</p>'}</div><div class="card"><h2>Gönderilen tahminler (yalnızca yönetici)</h2>${(data.entries||[]).map(e=>`<div class="item">${esc(e.bot_users?.first_name||e.bot_users?.username||e.user_id)} · ${esc(e.prediction)}</div>`).join('')||'<p>Tahmin yok.</p>'}</div>`;
+    $('csave').onclick=async()=>{try{await api('/admin/contests',{id:$('cid').value||undefined,title:$('ctitle').value,match_name:$('cmatch').value,instructions:$('cinst').value,closes_at:new Date($('cend').value).toISOString(),reward:Number($('creward').value)});await load('contests');notice('Yarışma kaydedildi')}catch(e){notice(e.message,true)}};
+    c.querySelectorAll('[data-cedit]').forEach(b=>b.onclick=()=>{const x=data.contests.find(v=>v.id===b.dataset.cedit);$('cid').value=x.id;$('ctitle').value=x.title;$('cmatch').value=x.match_name;$('cinst').value=x.instructions||'';$('cend').value=new Date(x.closes_at).toISOString().slice(0,16);$('creward').value=x.reward;window.scrollTo(0,0)});
+    c.querySelectorAll('[data-cfinish]').forEach(b=>b.onclick=async()=>{const result=$('result-'+b.dataset.cfinish).value;if(!confirm(`Doğru tahmin "${result}" olarak kaydedilsin ve eşleşenlere jeton verilsin mi?`))return;try{const r=await api('/admin/contests/finish',{id:b.dataset.cfinish,result_text:result});alert(`Sonuçlandı. Kazanan: ${r.winners}`);await load('contests')}catch(e){alert(e.message)}});
+    c.querySelectorAll('[data-cclose]').forEach(b=>b.onclick=async()=>{await api('/admin/contests/status',{id:b.dataset.cclose,status:'closed'});await load('contests')});
+    c.querySelectorAll('[data-cdel]').forEach(b=>b.onclick=async()=>{if(confirm('Yarışma ve tahminler silinsin mi?')){await api('/admin/contests/delete',{id:b.dataset.cdel});await load('contests')}});
+  }
+
   if (tab === "matches") {
     const pending = data.matches.filter(m => (m.result_status || "pending") === "pending");
     const completed = data.matches.filter(m => ["won", "lost"].includes(m.result_status));
@@ -152,7 +195,7 @@ function render(tab) {
         ${pending.map(m => `
           <div class="item">
             <b>${esc(m.title)}</b> · ${esc(m.match_name || "")}<br>
-            <small>${Number(m.coin_price) === 0 ? "Ücretsiz" : `${m.coin_price} jeton · Tüm analiz`} · ${m.is_active ? "Aktif" : "Pasif"}</small>
+                 <small>${Number(m.coin_price) === 0 ? "Ücretsiz" : `${m.coin_price} jeton · Tüm analiz`} · ${m.is_active ? "Aktif" : "Pasif"}</small>
             <div class="actions">
               <button class="secondary" data-edit="${esc(m.id)}">Düzenle</button>
               <button class="secondary" data-result="won" data-id="${esc(m.id)}">Kazandı</button>
@@ -393,4 +436,4 @@ document.querySelectorAll("nav button").forEach(button => {
     load(tab).catch(error => alert(error.message));
   };
 });
-                 
+      
