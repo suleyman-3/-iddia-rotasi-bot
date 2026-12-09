@@ -34,7 +34,7 @@ const menu = {
     [{ text: "🪙 Jeton Cüzdanım" }, { text: "🎁 Günlük Ödül" }],
     [{ text: "🎉 Çekilişler" }, { text: "👥 Arkadaşını Davet Et" }],
     [{ text: "📋 Sosyal Görevler" }, { text: "⚽ Tahmin Yarışmaları" }],
-    [{ text: "🔒 Kilitli Maçlar" }, { text: "🛒 Jeton Satın Al" }],
+    [{ text: "🛒 Jeton Satın Al" }],
     [{ text: "🔔 Bildirimler" }, { text: "💬 Destek" }]
   ],
   resize_keyboard: true
@@ -89,15 +89,6 @@ function safe(value) {
   return String(value ?? "").replace(/[&<>"']/g, ch => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   }[ch]));
-}
-
-function matchContent(match) {
-  const parts = [];
-  if (match.prediction) parts.push(`🎯 <b>Tahmin:</b> ${safe(match.prediction)}`);
-  if (match.analysis_comment) parts.push(`📝 <b>Yorum:</b> ${safe(match.analysis_comment)}`);
-  if (match.odds) parts.push(`📈 <b>Oran:</b> ${safe(match.odds)}`);
-  if (!parts.length && match.locked_content) parts.push(safe(match.locked_content));
-  return parts.join("\n\n") || "Bu maç için henüz içerik girilmemiş.";
 }
 
 async function registerReferral(newUser, referrerId, telegramId) {
@@ -158,8 +149,11 @@ async function handleMessage(msg) {
       return;
     }
 
-    if (text === "🎡 Şans Çarkı" || text === "🎟️ Kod Gir" || text.startsWith("/kod ")) {
-      await say(chatId, `Bu özellik web sitemizde kullanılmaya devam ediyor: ${safe("https://iddiarotasitv.netlify.app")}`, { reply_markup: menu });
+    const normalizedText = text.toLocaleLowerCase("tr-TR");
+    if (text.startsWith("/kod") || normalizedText.includes("kod") || normalizedText.includes("şans") || normalizedText.includes("sans") || normalizedText.includes("çark") || normalizedText.includes("cark")) {
+      await say(chatId, `🎯 Kod ve şans çarkı özelliklerimiz web sitemizde kullanılmaya devam ediyor.\n\n🌐 ${safe("https://iddiarotasitv.netlify.app")}`, {
+        reply_markup: { inline_keyboard: [[{ text: "🌐 Web sitesini aç", url: "https://iddiarotasitv.netlify.app" }]] }
+      });
       return;
     }
 
@@ -230,53 +224,6 @@ async function handleMessage(msg) {
       return;
     }
 
-    if (text === "🔒 Kilitli Maçlar" || text === "/maclar") {
-      const { data, error } = await db.from("matches")
-        .select("id,title,match_name,match_date,coin_price,is_active,prediction,analysis_comment,odds,locked_content,result_status")
-        .eq("is_active", true).eq("result_status", "pending")
-        .order("match_date", { ascending: true });
-      if (error) throw error;
-      if (!data?.length) {
-        await say(chatId, "Şu anda satışta maç analizi bulunmuyor.", { reply_markup: menu });
-        return;
-      }
-
-      for (const match of data) {
-        const dateText = match.match_date
-          ? `\n🗓 ${new Date(match.match_date).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" })}`
-          : "";
-        const heading = `⚽ <b>${safe(match.title)}</b>\n🏟 ${safe(match.match_name || "Maç adı belirtilmedi")}${dateText}`;
-
-        if (Number(match.coin_price) === 0) {
-          await say(chatId, `${heading}\n\n${matchContent(match)}\n\n🟢 <b>Ücretsiz analiz</b>`, { reply_markup: menu });
-        } else {
-          await say(chatId, `${heading}\n\n🔒 <b>Analiz kilitli</b>\n🪙 Tüm analizi açma bedeli: <b>${match.coin_price} jeton</b>`, {
-            reply_markup: { inline_keyboard: [[{ text: `🔓 Tüm analizi aç · ${match.coin_price} jeton`, callback_data: `unlock:${match.id}` }]] }
-          });
-        }
-      }
-      return;
-    }
-
-    if (text === "🎟️ Kod Gir") {
-      await say(chatId, "Hediye kodunu şu formatta gönder:\n<code>/kod KODUNUZ</code>", { reply_markup: menu });
-      return;
-    }
-
-    if (text.startsWith("/kod ")) {
-      const { data, error } = await db.rpc("redeem_gift_code", {
-        p_user_id: user.id,
-        p_code: text.slice(5).trim()
-      });
-      if (error) throw error;
-      if (data?.success) {
-        await say(chatId, `✅ Kod kullanıldı! <b>${data.reward} jeton</b> eklendi.\nYeni bakiyen: <b>${data.balance} jeton</b>`, { reply_markup: menu });
-      } else {
-        await say(chatId, `❌ ${safe(data?.message || "Kod kullanılamadı.")}`, { reply_markup: menu });
-      }
-      return;
-    }
-
     if (text === "🛒 Jeton Satın Al") {
       const rows = packages.filter(p => p.url).map(p => [{ text: `${p.name} · ${p.coins} jeton`, url: p.url }]);
       if (!rows.length) {
@@ -312,11 +259,11 @@ async function handleMessage(msg) {
 
 async function handleCallback(query) {
   if (!query?.data || !query.from || !query.message) return;
-  const [action, matchId] = String(query.data).split(":");
+  const [action, giveawayId] = String(query.data).split(":");
   try {
     const user = await findUserByTelegramId(query.from.id);
     if (action === "giveaway") {
-      const { data: giveaway, error: ge } = await db.from("bot_giveaways").select("id,title,ends_at,channel_required,status").eq("id", matchId).maybeSingle();
+      const { data: giveaway, error: ge } = await db.from("bot_giveaways").select("id,title,ends_at,channel_required,status").eq("id", giveawayId).maybeSingle();
       if (ge) throw ge;
       if (!giveaway || giveaway.status !== "active" || new Date(giveaway.ends_at) <= new Date()) throw new Error("Bu çekiliş sona ermiş.");
       if (giveaway.channel_required) {
@@ -331,47 +278,8 @@ async function handleCallback(query) {
       await say(query.message.chat.id, `🎉 <b>${safe(giveaway.title)}</b> çekilişine katılımın kaydedildi!`, { reply_markup: menu });
       return;
     }
-    if (action !== "unlock") return;
-    const { data, error } = await db.rpc("open_locked_match", {
-      p_user_id: user.id,
-      p_match_id: matchId
-    });
-    if (error) throw error;
+    return;
 
-    if (data?.success) {
-      await tg("answerCallbackQuery", {
-        callback_query_id: query.id,
-        text: data.already_unlocked ? "Analiz zaten açık." : "Analiz açıldı."
-      });
-
-      // Analiz ve bakiye tek Telegram mesajında gönderilir.
-      const { data: match, error: matchError } = await db.from("matches")
-        .select("title,match_name,match_date,prediction,analysis_comment,odds,locked_content")
-        .eq("id", matchId).single();
-      if (matchError) throw matchError;
-
-      const dateText = match.match_date
-        ? `\n🗓 ${new Date(match.match_date).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" })}`
-        : "";
-      const heading = `⚽ <b>${safe(match.title)}</b>\n🏟 ${safe(match.match_name || "Maç adı belirtilmedi")}${dateText}`;
-      const content = matchContent(match);
-      await say(query.message.chat.id,
-        `${heading}\n\n🔓 <b>${data.already_unlocked ? "Daha önce açtığın analiz" : "Analiz açıldı"}</b>\n\n${content}\n\n🪙 Kalan bakiye: <b>${data.balance} jeton</b>`,
-        { reply_markup: menu }
-      );
-    } else {
-      await tg("answerCallbackQuery", {
-        callback_query_id: query.id,
-        text: data?.message || "İşlem yapılamadı.",
-        show_alert: true
-      });
-      if (data?.message === "Yetersiz jeton") {
-        await say(query.message.chat.id,
-          `Yeterli jetonun yok.\nGerekli: ${data.required}\nEksik: ${data.missing}\n\nJeton satın almak için menüdeki 🛒 Jeton Satın Al bölümünü kullan.`,
-          { reply_markup: menu }
-        );
-      }
-    }
   } catch (error) {
     console.error("BOT CALLBACK ERROR:", error);
     try {
@@ -418,11 +326,9 @@ app.get("/admin/data", adminAuth, async (_req, res) => {
     db.from("bot_social_tasks").update({ is_active: false }).eq("is_active", true).not("ends_at", "is", null).lte("ends_at", now),
     db.from("bot_prediction_contests").update({ status: "closed" }).eq("status", "active").lte("closes_at", now)
   ]);
-  const [users, matches, transactions, codes, packagesResult, orders, giveaways, giveawayEntries, tasks, submissions, contests, entries, referrals, featureSettings] = await Promise.all([
+  const [users, transactions, packagesResult, orders, giveaways, giveawayEntries, tasks, submissions, contests, entries, referrals, featureSettings] = await Promise.all([
     db.from("bot_users").select("*").order("created_at", { ascending: false }).limit(500),
-    db.from("matches").select("*").order("created_at", { ascending: false }).limit(300),
     db.from("wallet_transactions").select("*").order("created_at", { ascending: false }).limit(300),
-    db.from("redeem_codes").select("*").order("created_at", { ascending: false }).limit(300),
     db.from("shopier_packages").select("*").order("display_order"),
     db.from("payment_orders").select("*").order("created_at", { ascending: false }).limit(200),
     db.from("bot_giveaways").select("*").order("created_at", { ascending: false }).limit(200),
@@ -434,13 +340,11 @@ app.get("/admin/data", adminAuth, async (_req, res) => {
     db.from("bot_referrals").select("*,referrer:bot_users!bot_referrals_referrer_user_id_fkey(telegram_id,username,first_name),referred:bot_users!bot_referrals_referred_user_id_fkey(telegram_id,username,first_name)").order("created_at", { ascending: false }).limit(1000),
     db.from("bot_feature_settings").select("setting_key,setting_value")
   ]);
-  const failed = [users, matches, transactions, codes, packagesResult, orders, giveaways, giveawayEntries, tasks, submissions, contests, entries, referrals, featureSettings].find(x => x.error);
+  const failed = [users, transactions, packagesResult, orders, giveaways, giveawayEntries, tasks, submissions, contests, entries, referrals, featureSettings].find(x => x.error);
   if (failed) return res.status(500).json({ error: failed.error.message });
   res.json({
     users: users.data || [],
-    matches: matches.data || [],
     transactions: transactions.data || [],
-    codes: codes.data || [],
     packages: packagesResult.data || [],
     orders: orders.data || [], giveaways: giveaways.data || [], giveawayEntries: giveawayEntries.data || [], tasks: tasks.data || [],
     submissions: submissions.data || [], contests: contests.data || [], entries: entries.data || [], referrals: referrals.data || [], featureSettings: featureSettings.data || []
@@ -539,102 +443,6 @@ app.post("/admin/coins", adminAuth, async (req, res) => {
   res.json({ ok: true, balance: newBalance });
 });
 
-app.post("/admin/matches", adminAuth, async (req, res) => {
-  const body = req.body || {};
-  const id = body.id || null;
-  const title = String(body.title || "").trim();
-  const matchName = String(body.match_name || "").trim();
-  const prediction = String(body.prediction || "").trim();
-  const analysisComment = String(body.analysis_comment || "").trim();
-  const odds = String(body.odds || "").trim();
-  const price = Number(body.coin_price);
-
-  if (!title || !matchName) {
-    return res.status(400).json({ error: "Maç başlığı ve maç adı zorunludur." });
-  }
-  if (!prediction || !Number.isSafeInteger(price) || price < 0) {
-    return res.status(400).json({ error: "Tahmin içeriği ve geçerli jeton fiyatı gerekli. Ücretsiz maç için 0 seç." });
-  }
-
-  const combined = [
-    `🎯 TAHMİN\n${prediction}`,
-    analysisComment ? `📝 YORUM\n${analysisComment}` : "",
-    odds ? `📈 ORAN\n${odds}` : ""
-  ].filter(Boolean).join("\n\n");
-
-  const payload = {
-    title,
-    match_name: matchName,
-    prediction,
-    analysis_comment: analysisComment,
-    odds,
-    description: combined,
-    locked_content: combined,
-    coin_price: price,
-    match_date: body.match_date || null,
-    is_active: body.is_active !== false,
-    result_status: "pending",
-    result_updated_at: null,
-    updated_at: new Date().toISOString()
-  };
-
-  const query = id
-    ? db.from("matches").update(payload).eq("id", id)
-    : db.from("matches").insert(payload);
-
-  const { error } = await query;
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ ok: true });
-});
-
-app.post("/admin/matches/result", adminAuth, async (req, res) => {
-  const id = String(req.body?.id || "");
-  const resultStatus = String(req.body?.result_status || "");
-  if (!id || !["won", "lost"].includes(resultStatus)) {
-    return res.status(400).json({ error: "Maç ve geçerli sonuç (won/lost) seçilmelidir." });
-  }
-  const { error } = await db.from("matches").update({
-    result_status: resultStatus,
-    is_active: false,
-    result_updated_at: new Date().toISOString(),
-    updated_at: new Date().toISOString()
-  }).eq("id", id);
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ ok: true });
-});
-
-// Mevcut pasife alma işlemi korunur.
-app.post("/admin/matches/delete", adminAuth, async (req, res) => {
-  const id = String(req.body?.id || "");
-  if (!id) return res.status(400).json({ error: "Maç ID gerekli." });
-  const { error } = await db.from("matches")
-    .update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ ok: true });
-});
-
-// Arşivdeki sonuçlanmış maçı kalıcı olarak siler.
-app.post("/admin/matches/remove", adminAuth, async (req, res) => {
-  const id = String(req.body?.id || "");
-  if (!id) return res.status(400).json({ error: "Maç ID gerekli." });
-
-  const { data: match, error: findError } = await db.from("matches")
-    .select("id,result_status").eq("id", id).maybeSingle();
-  if (findError) return res.status(500).json({ error: findError.message });
-  if (!match) return res.status(404).json({ error: "Maç bulunamadı." });
-  if (!["won", "lost"].includes(match.result_status)) {
-    return res.status(400).json({ error: "Yalnızca sonuçlanmış arşiv maçları silinebilir." });
-  }
-
-  const { error } = await db.from("matches").delete().eq("id", id);
-  if (error) {
-    return res.status(500).json({
-      error: "Maç silinemedi. Bu maça bağlı açma kayıtları veritabanında silmeyi engelliyor olabilir: " + error.message
-    });
-  }
-  res.json({ ok: true });
-});
-
 // Botu başlatmış, engellenmemiş kullanıcılara duyuru gönderir.
 app.post("/admin/broadcast", adminAuth, async (req, res) => {
   const message = String(req.body?.message || "").trim();
@@ -663,30 +471,6 @@ app.post("/admin/broadcast", adminAuth, async (req, res) => {
   }
 
   res.json({ ok: true, total: (users || []).length, sent, failed });
-});
-
-app.post("/admin/codes", adminAuth, async (req, res) => {
-  const code = String(req.body?.code || "").trim().toUpperCase();
-  const coins = Number(req.body?.coins);
-  const maxUses = Number(req.body?.max_uses ?? 1);
-  const expiresAt = req.body?.expires_at || null;
-  if (!code || !Number.isSafeInteger(coins) || coins < 1 || !Number.isSafeInteger(maxUses) || maxUses < 1) {
-    return res.status(400).json({ error: "Kod, pozitif jeton miktarı ve kullanım limiti gerekli." });
-  }
-  const { error } = await db.from("redeem_codes").insert({
-    code, coin_amount: coins, max_uses: maxUses, expires_at: expiresAt, is_active: true
-  });
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ ok: true });
-});
-
-app.post("/admin/codes/toggle", adminAuth, async (req, res) => {
-  const id = String(req.body?.id || "");
-  const isActive = Boolean(req.body?.is_active);
-  if (!id) return res.status(400).json({ error: "Kod ID gerekli." });
-  const { error } = await db.from("redeem_codes").update({ is_active: isActive }).eq("id", id);
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ ok: true });
 });
 
 // --- Topluluk özellikleri yönetim API'leri ---
