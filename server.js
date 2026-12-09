@@ -31,10 +31,11 @@ const packages = [
 
 const menu = {
   keyboard: [
-    [{ text: "🎡 Şans Çarkı" }, { text: "🪙 Jeton Cüzdanım" }],
-    [{ text: "🔒 Kilitli Maçlar" }, { text: "🎟️ Kod Gir" }],
-    [{ text: "🛒 Jeton Satın Al" }, { text: "🔔 Bildirimler" }],
-    [{ text: "💬 Destek" }]
+    [{ text: "🪙 Jeton Cüzdanım" }, { text: "🎁 Günlük Ödül" }],
+    [{ text: "🎉 Çekilişler" }, { text: "👥 Arkadaşını Davet Et" }],
+    [{ text: "📋 Sosyal Görevler" }, { text: "⚽ Tahmin Yarışmaları" }],
+    [{ text: "🔒 Kilitli Maçlar" }, { text: "🛒 Jeton Satın Al" }],
+    [{ text: "🔔 Bildirimler" }, { text: "💬 Destek" }]
   ],
   resize_keyboard: true
 };
@@ -53,6 +54,13 @@ async function tg(method, body) {
 
 async function say(chat_id, text, extra = {}) {
   return tg("sendMessage", { chat_id, text, parse_mode: "HTML", ...extra });
+}
+
+async function featureSetting(key, fallback) {
+  const { data, error } = await db.from("bot_feature_settings").select("setting_value").eq("setting_key", key).maybeSingle();
+  if (error) throw error;
+  const n = Number(data?.setting_value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
 async function getUser(from) {
@@ -92,6 +100,45 @@ function matchContent(match) {
   return parts.join("\n\n") || "Bu maç için henüz içerik girilmemiş.";
 }
 
+async function registerReferral(newUser, referrerId, telegramId) {
+  try {
+    if (!referrerId || String(referrerId) === String(newUser.id)) return;
+    const { data: referrer, error: re } = await db.from("bot_users").select("id,telegram_id").eq("id", referrerId).maybeSingle();
+    if (re || !referrer || String(referrer.telegram_id) === String(telegramId)) return;
+    // Davet önce beklemeye alınır. Yalnızca Telegram chat_member katılım olayı gelirse geçerli sayılır.
+    const { error } = await db.from("bot_referrals").insert({ referrer_user_id: referrer.id, referred_user_id: newUser.id, is_qualified: false });
+    if (error && !String(error.code).includes("23505")) throw error;
+  } catch (e) { console.warn("REFERRAL REGISTER:", e.message); }
+}
+
+async function handleChannelMemberUpdate(update) {
+  try {
+    const cm = update?.chat_member;
+    if (!cm || String(cm.chat?.username || "").toLowerCase() !== "iddiarotasitv") return;
+    const oldStatus = cm.old_chat_member?.status;
+    const next = cm.new_chat_member;
+    const newStatus = next?.status;
+    const isJoin = ["member", "administrator", "creator"].includes(newStatus) || (newStatus === "restricted" && next?.is_member === true);
+    const wasMember = ["member", "administrator", "creator"].includes(oldStatus) || (oldStatus === "restricted" && cm.old_chat_member?.is_member === true);
+    if (!isJoin || wasMember || !next?.user?.id) return;
+    const { data: referred } = await db.from("bot_users").select("id").eq("telegram_id", String(next.user.id)).maybeSingle();
+    if (!referred) return;
+    const { data: referral, error } = await db.from("bot_referrals").select("id,referrer_user_id,is_qualified,created_at").eq("referred_user_id", referred.id).eq("is_qualified", false).maybeSingle();
+    if (error || !referral || Number(cm.date || 0) * 1000 < new Date(referral.created_at).getTime()) return;
+    const { error: upError } = await db.from("bot_referrals").update({ is_qualified: true, qualified_at: new Date(Number(cm.date || Math.floor(Date.now()/1000))*1000).toISOString() }).eq("id", referral.id).eq("is_qualified", false);
+    if (upError) throw upError;
+    const { count } = await db.from("bot_referrals").select("id", { count: "exact", head: true }).eq("referrer_user_id", referral.referrer_user_id).eq("is_qualified", true);
+    if ((count || 0) >= 10) {
+      const reward = await db.rpc("bot_award_referral_milestone", { p_referrer_user_id: referral.referrer_user_id, p_amount: await featureSetting("referral_reward_coins", Number(process.env.REFERRAL_REWARD_COINS || 100)) });
+      if (reward.error) throw reward.error;
+      if (reward.data?.success) {
+        const { data: owner } = await db.from("bot_users").select("telegram_id").eq("id", referral.referrer_user_id).single();
+        if (owner?.telegram_id) await say(owner.telegram_id, `🎉 Tebrikler! 10 gerçek kanal davetine ulaştın. <b>${reward.data.reward} jeton</b> kazandın!\nYeni bakiyen: <b>${reward.data.balance}</b>`);
+      }
+    }
+  } catch (e) { console.warn("CHANNEL MEMBER UPDATE:", e.message); }
+}
+
 async function handleMessage(msg) {
   if (!msg?.chat || msg.chat.type !== "private" || !msg.from) return;
   const chatId = msg.chat.id;
@@ -104,19 +151,76 @@ async function handleMessage(msg) {
       return;
     }
 
-    if (text === "/start") {
-      await say(chatId, "👋 <b>İddia Rotası'na hoş geldin!</b>\n\nJeton biriktir, kilitli maç analizlerini aç ve haftalık şans çarkını çevir.", { reply_markup: menu });
+    if (text.startsWith("/start")) {
+      const payload = text.split(/\s+/)[1] || "";
+      if (payload.startsWith("ref_")) await registerReferral(user, payload.slice(4), msg.from.id);
+      await say(chatId, "👋 <b>İddia Rotası'na hoş geldin!</b>\n\nGünlük ödülünü al, arkadaşlarını davet et, çekilişlere ve tahmin yarışmalarına katıl.", { reply_markup: menu });
       return;
     }
 
-    if (text === "🎡 Şans Çarkı" || text === "/cark") {
-      const { data, error } = await db.rpc("spin_weekly_wheel", { p_user_id: user.id });
+    if (text === "🎡 Şans Çarkı" || text === "🎟️ Kod Gir" || text.startsWith("/kod ")) {
+      await say(chatId, `Bu özellik web sitemizde kullanılmaya devam ediyor: ${safe("https://iddiarotasitv.netlify.app")}`, { reply_markup: menu });
+      return;
+    }
+
+    if (text === "🎁 Günlük Ödül" || text === "/gunluk") {
+      const dailyAmount = await featureSetting("daily_reward_coins", Number(process.env.DAILY_REWARD_COINS || 10));
+      const result = await db.rpc("bot_claim_daily_reward", { p_user_id: user.id, p_amount: dailyAmount });
+      if (result.error) throw result.error;
+      const d = result.data;
+      await say(chatId, d?.success ? `🎉 Günlük ödülün: <b>${d.reward} jeton</b>\nYeni bakiyen: <b>${d.balance}</b>` : `⏳ ${safe(d?.message || "Bugünkü ödülünü zaten aldın.")}`, { reply_markup: menu });
+      return;
+    }
+
+    if (text === "👥 Arkadaşını Davet Et" || text === "/davet") {
+      const link = `https://t.me/${process.env.BOT_USERNAME || "iddiarotasiasistan_bot"}?start=ref_${user.id}`;
+      const { count } = await db.from("bot_referrals").select("id", { count: "exact", head: true }).eq("referrer_user_id", user.id).eq("is_qualified", true);
+      await say(chatId, `👥 <b>Davet bağlantın</b>\n${safe(link)}\n\nGeçerli kanal üyesi olan 10 farklı arkadaşın botu bu bağlantıyla başlatınca ödül kazanırsın.\nŞu ana kadar doğrulanan davet: <b>${count || 0}/10</b>.`, { reply_markup: menu });
+      return;
+    }
+
+    if (text === "🎉 Çekilişler" || text === "/cekilis") {
+      const { data: rows, error } = await db.from("bot_giveaways").select("id,title,description,prize,ends_at").eq("status", "active").gt("ends_at", new Date().toISOString()).order("ends_at");
       if (error) throw error;
-      if (data?.success) {
-        await say(chatId, `🎉 Tebrikler! <b>${data.reward} jeton</b> kazandın!\n🪙 Yeni bakiyen: <b>${data.balance}</b>`, { reply_markup: menu });
-      } else {
-        await say(chatId, `⏳ ${safe(data?.message || "Bu haftaki çark hakkın henüz yenilenmedi.")}`, { reply_markup: menu });
-      }
+      if (!rows?.length) { await say(chatId, "Şu anda aktif çekiliş yok.", { reply_markup: menu }); return; }
+      for (const g of rows) await say(chatId, `🎉 <b>${safe(g.title)}</b>\n🎁 Ödül: ${safe(g.prize)}\n${safe(g.description || "")}\n⏰ Bitiş: ${new Date(g.ends_at).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" })}`, { reply_markup: { inline_keyboard: [[{ text: "Çekilişe katıl", callback_data: `giveaway:${g.id}` }]] } });
+      return;
+    }
+
+    if (text === "📋 Sosyal Görevler" || text === "/gorevler") {
+      const { data: rows, error } = await db.from("bot_social_tasks").select("id,title,instructions,reward,proof_hint,ends_at").eq("is_active", true).or(`ends_at.is.null,ends_at.gt.${new Date().toISOString()}`).order("created_at", { ascending: false });
+      if (error) throw error;
+      if (!rows?.length) { await say(chatId, "Şu anda aktif sosyal görev yok.", { reply_markup: menu }); return; }
+      for (const t of rows) await say(chatId, `📋 <b>${safe(t.title)}</b>\n${safe(t.instructions)}\n🎁 Ödül: <b>${t.reward} jeton</b>\nKanıt göndermek için:\n<code>/kanit ${t.id} yaptığın işlemin açıklaması veya bağlantısı</code>`, { reply_markup: menu });
+      return;
+    }
+
+    if (text === "⚽ Tahmin Yarışmaları" || text === "/yarismalar") {
+      const { data: rows, error } = await db.from("bot_prediction_contests").select("id,title,match_name,instructions,closes_at,reward").eq("status", "active").gt("closes_at", new Date().toISOString()).order("closes_at");
+      if (error) throw error;
+      if (!rows?.length) { await say(chatId, "Şu anda açık tahmin yarışması yok.", { reply_markup: menu }); return; }
+      for (const c of rows) await say(chatId, `⚽ <b>${safe(c.title)}</b>\n🏟 ${safe(c.match_name)}\n${safe(c.instructions || "")}\n🎁 Doğru tahmin ödülü: ${c.reward} jeton\nTahmin göndermek için:\n<code>/tahmin ${c.id} tahminin</code>\n⏰ Son katılım: ${new Date(c.closes_at).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" })}`, { reply_markup: menu });
+      return;
+    }
+
+    if (text.startsWith("/kanit ")) {
+      const m = text.match(/^\/kanit\s+([0-9a-f-]{36})\s+([\s\S]{3,1800})$/i);
+      if (!m) { await say(chatId, "Kullanım: /kanit GÖREV_ID yaptığın işlemin bağlantısı veya açıklaması"); return; }
+      const { error } = await db.from("bot_social_task_submissions").upsert({ task_id: m[1], user_id: user.id, proof: m[2], status: "pending", reviewed_at: null }, { onConflict: "task_id,user_id" });
+      if (error) throw error;
+      await say(chatId, "✅ Kanıtın yöneticiye gönderildi. Onaylanınca jetonun hesabına eklenecek.", { reply_markup: menu });
+      return;
+    }
+
+    if (text.startsWith("/tahmin ")) {
+      const m = text.match(/^\/tahmin\s+([0-9a-f-]{36})\s+([\s\S]{1,300})$/i);
+      if (!m) { await say(chatId, "Kullanım: /tahmin YARIŞMA_ID tahminin"); return; }
+      const { data: contest, error: ce } = await db.from("bot_prediction_contests").select("id,closes_at,status").eq("id", m[1]).maybeSingle();
+      if (ce) throw ce;
+      if (!contest || contest.status !== "active" || new Date(contest.closes_at) <= new Date()) { await say(chatId, "Bu yarışma kapanmış veya bulunamadı."); return; }
+      const { error } = await db.from("bot_prediction_entries").upsert({ contest_id: m[1], user_id: user.id, prediction: m[2] }, { onConflict: "contest_id,user_id" });
+      if (error) throw error;
+      await say(chatId, "✅ Tahminin kaydedildi. Yarışma kapanana kadar güncelleyebilirsin.", { reply_markup: menu });
       return;
     }
 
@@ -209,10 +313,25 @@ async function handleMessage(msg) {
 async function handleCallback(query) {
   if (!query?.data || !query.from || !query.message) return;
   const [action, matchId] = String(query.data).split(":");
-  if (action !== "unlock") return;
-
   try {
     const user = await findUserByTelegramId(query.from.id);
+    if (action === "giveaway") {
+      const { data: giveaway, error: ge } = await db.from("bot_giveaways").select("id,title,ends_at,channel_required,status").eq("id", matchId).maybeSingle();
+      if (ge) throw ge;
+      if (!giveaway || giveaway.status !== "active" || new Date(giveaway.ends_at) <= new Date()) throw new Error("Bu çekiliş sona ermiş.");
+      if (giveaway.channel_required) {
+        const member = await tg("getChatMember", { chat_id: process.env.TELEGRAM_CHANNEL || "@iddiarotasitv", user_id: query.from.id });
+        const ms = member.result;
+        const joined = ["creator", "administrator", "member"].includes(ms?.status) || (ms?.status === "restricted" && ms?.is_member === true);
+        if (!joined) throw new Error("Katılmak için önce Telegram kanalımıza üye olmalısın: @iddiarotasitv");
+      }
+      const { error } = await db.from("bot_giveaway_entries").upsert({ giveaway_id: giveaway.id, user_id: user.id }, { onConflict: "giveaway_id,user_id", ignoreDuplicates: true });
+      if (error) throw error;
+      await tg("answerCallbackQuery", { callback_query_id: query.id, text: "Çekilişe katılımın kaydedildi." });
+      await say(query.message.chat.id, `🎉 <b>${safe(giveaway.title)}</b> çekilişine katılımın kaydedildi!`, { reply_markup: menu });
+      return;
+    }
+    if (action !== "unlock") return;
     const { data, error } = await db.rpc("open_locked_match", {
       p_user_id: user.id,
       p_match_id: matchId
@@ -256,7 +375,7 @@ async function handleCallback(query) {
   } catch (error) {
     console.error("BOT CALLBACK ERROR:", error);
     try {
-      await tg("answerCallbackQuery", { callback_query_id: query.id, text: "İşlem sırasında hata oluştu.", show_alert: true });
+      await tg("answerCallbackQuery", { callback_query_id: query.id, text: error.message || "İşlem sırasında hata oluştu.", show_alert: true });
     } catch {}
   }
 }
@@ -266,6 +385,7 @@ app.post("/telegram/webhook", async (req, res) => {
   const update = req.body;
   if (update?.message) await handleMessage(update.message);
   if (update?.callback_query) await handleCallback(update.callback_query);
+  if (update?.chat_member) await handleChannelMemberUpdate(update);
 });
 
 function adminAuth(req, res, next) {
@@ -292,15 +412,29 @@ app.post("/admin/login", (req, res) => {
 });
 
 app.get("/admin/data", adminAuth, async (_req, res) => {
-  const [users, matches, transactions, codes, packagesResult, orders] = await Promise.all([
+  const now = new Date().toISOString();
+  await Promise.all([
+    db.from("bot_giveaways").update({ status: "completed" }).eq("status", "active").lte("ends_at", now),
+    db.from("bot_social_tasks").update({ is_active: false }).eq("is_active", true).not("ends_at", "is", null).lte("ends_at", now),
+    db.from("bot_prediction_contests").update({ status: "closed" }).eq("status", "active").lte("closes_at", now)
+  ]);
+  const [users, matches, transactions, codes, packagesResult, orders, giveaways, giveawayEntries, tasks, submissions, contests, entries, referrals, featureSettings] = await Promise.all([
     db.from("bot_users").select("*").order("created_at", { ascending: false }).limit(500),
     db.from("matches").select("*").order("created_at", { ascending: false }).limit(300),
     db.from("wallet_transactions").select("*").order("created_at", { ascending: false }).limit(300),
     db.from("redeem_codes").select("*").order("created_at", { ascending: false }).limit(300),
     db.from("shopier_packages").select("*").order("display_order"),
-    db.from("payment_orders").select("*").order("created_at", { ascending: false }).limit(200)
+    db.from("payment_orders").select("*").order("created_at", { ascending: false }).limit(200),
+    db.from("bot_giveaways").select("*").order("created_at", { ascending: false }).limit(200),
+    db.from("bot_giveaway_entries").select("*,bot_users(telegram_id,username,first_name)").order("created_at", { ascending: false }).limit(2000),
+    db.from("bot_social_tasks").select("*").order("created_at", { ascending: false }).limit(200),
+    db.from("bot_social_task_submissions").select("*,bot_users(telegram_id,username,first_name),bot_social_tasks(title,reward)").order("created_at", { ascending: false }).limit(500),
+    db.from("bot_prediction_contests").select("*").order("created_at", { ascending: false }).limit(200),
+    db.from("bot_prediction_entries").select("*,bot_users(telegram_id,username,first_name)").order("created_at", { ascending: false }).limit(1000),
+    db.from("bot_referrals").select("*,referrer:bot_users!bot_referrals_referrer_user_id_fkey(telegram_id,username,first_name),referred:bot_users!bot_referrals_referred_user_id_fkey(telegram_id,username,first_name)").order("created_at", { ascending: false }).limit(1000),
+    db.from("bot_feature_settings").select("setting_key,setting_value")
   ]);
-  const failed = [users, matches, transactions, codes, packagesResult, orders].find(x => x.error);
+  const failed = [users, matches, transactions, codes, packagesResult, orders, giveaways, giveawayEntries, tasks, submissions, contests, entries, referrals, featureSettings].find(x => x.error);
   if (failed) return res.status(500).json({ error: failed.error.message });
   res.json({
     users: users.data || [],
@@ -308,7 +442,8 @@ app.get("/admin/data", adminAuth, async (_req, res) => {
     transactions: transactions.data || [],
     codes: codes.data || [],
     packages: packagesResult.data || [],
-    orders: orders.data || []
+    orders: orders.data || [], giveaways: giveaways.data || [], giveawayEntries: giveawayEntries.data || [], tasks: tasks.data || [],
+    submissions: submissions.data || [], contests: contests.data || [], entries: entries.data || [], referrals: referrals.data || [], featureSettings: featureSettings.data || []
   });
 });
 
@@ -554,13 +689,36 @@ app.post("/admin/codes/toggle", adminAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
+// --- Topluluk özellikleri yönetim API'leri ---
+app.post("/admin/giveaways", adminAuth, async (req, res) => {
+  const b = req.body || {}; const payload = { title: String(b.title || "").trim(), description: String(b.description || "").trim(), prize: String(b.prize || "").trim(), ends_at: b.ends_at, channel_required: b.channel_required !== false };
+  if (!payload.title || !payload.prize || !payload.ends_at || new Date(payload.ends_at) <= new Date()) return res.status(400).json({ error: "Başlık, ödül ve gelecekte bir bitiş tarihi gerekli." });
+  const q = b.id ? db.from("bot_giveaways").update(payload).eq("id", b.id) : db.from("bot_giveaways").insert({ ...payload, status: "active" });
+  const { error } = await q; if (error) return res.status(500).json({ error: error.message }); res.json({ ok: true });
+});
+app.post("/admin/giveaways/status", adminAuth, async (req, res) => { const { id, status } = req.body || {}; if (!id || !["active","cancelled","completed"].includes(status)) return res.status(400).json({ error: "Geçersiz işlem." }); const { error } = await db.from("bot_giveaways").update({ status }).eq("id", id); if (error) return res.status(500).json({ error: error.message }); res.json({ ok: true }); });
+app.post("/admin/giveaways/draw", adminAuth, async (req, res) => { const id = String(req.body?.id || ""); const { data: g, error: ge } = await db.from("bot_giveaways").select("*").eq("id", id).maybeSingle(); if (ge) return res.status(500).json({ error: ge.message }); if (!g) return res.status(404).json({ error: "Çekiliş bulunamadı." }); if (g.winner_user_id || g.status === "completed") return res.status(400).json({ error: "Bu çekiliş daha önce sonuçlandırılmış." }); const { data: es, error } = await db.from("bot_giveaway_entries").select("user_id").eq("giveaway_id", id); if (error) return res.status(500).json({ error: error.message }); if (!es?.length) return res.status(400).json({ error: "Katılımcı yok." }); const winner = es[crypto.randomInt(es.length)]; const { data: u } = await db.from("bot_users").select("telegram_id").eq("id", winner.user_id).single(); const upd = await db.from("bot_giveaways").update({ status: "completed", winner_user_id: winner.user_id }).eq("id", id); if (upd.error) return res.status(500).json({ error: upd.error.message }); if (u?.telegram_id) { try { await say(u.telegram_id, `🎉 Tebrikler! <b>${safe(g.title)}</b> çekilişini kazandın. Ödül: ${safe(g.prize)}. Yönetici seninle iletişime geçecek.`); } catch {} } await tg("sendMessage", { chat_id: process.env.TELEGRAM_CHANNEL || "@iddiarotasitv", text: `🎉 ${g.title} çekilişinin kazananı belirlendi! Kazanan kullanıcıya bot üzerinden bilgi verildi.` }).catch(()=>{}); res.json({ ok: true, winner_user_id: winner.user_id, participant_count: es.length }); });
+app.post("/admin/giveaways/delete", adminAuth, async (req,res) => { const { error } = await db.from("bot_giveaways").delete().eq("id", req.body?.id); if(error) return res.status(500).json({error:error.message}); res.json({ok:true}); });
+
+app.post("/admin/tasks", adminAuth, async (req,res) => { const b=req.body||{}; const payload={title:String(b.title||"").trim(),instructions:String(b.instructions||"").trim(),reward:Number(b.reward),proof_hint:String(b.proof_hint||""),ends_at:b.ends_at||null,is_active:b.is_active!==false}; if(!payload.title||!payload.instructions||!Number.isSafeInteger(payload.reward)||payload.reward<1) return res.status(400).json({error:"Görev başlığı, açıklaması ve pozitif ödül gerekli."}); const q=b.id?db.from("bot_social_tasks").update(payload).eq("id",b.id):db.from("bot_social_tasks").insert(payload); const {error}=await q; if(error)return res.status(500).json({error:error.message});res.json({ok:true}); });
+app.post("/admin/tasks/status", adminAuth, async(req,res)=>{const {id,is_active}=req.body||{};const {error}=await db.from("bot_social_tasks").update({is_active:Boolean(is_active)}).eq("id",id);if(error)return res.status(500).json({error:error.message});res.json({ok:true});});
+app.post("/admin/tasks/delete", adminAuth, async(req,res)=>{const {error}=await db.from("bot_social_tasks").delete().eq("id",req.body?.id);if(error)return res.status(500).json({error:error.message});res.json({ok:true});});
+app.post("/admin/tasks/review", adminAuth, async(req,res)=>{const id=String(req.body?.id||"");const status=String(req.body?.status||"");if(!id||!['approved','rejected'].includes(status))return res.status(400).json({error:"Geçersiz inceleme."});const result=await db.rpc("bot_review_task_submission",{p_submission_id:id,p_status:status});if(result.error)return res.status(400).json({error:result.error.message});res.json({ok:true,result:result.data});});
+
+app.post("/admin/contests", adminAuth, async(req,res)=>{const b=req.body||{};const payload={title:String(b.title||"").trim(),match_name:String(b.match_name||"").trim(),instructions:String(b.instructions||""),closes_at:b.closes_at,reward:Number(b.reward||0)};if(!payload.title||!payload.match_name||!payload.closes_at||new Date(payload.closes_at)<=new Date()||!Number.isSafeInteger(payload.reward)||payload.reward<0)return res.status(400).json({error:"Başlık, maç, gelecek kapanış tarihi ve geçerli ödül gerekli."});const q=b.id?db.from("bot_prediction_contests").update(payload).eq("id",b.id):db.from("bot_prediction_contests").insert({...payload,status:"active"});const {error}=await q;if(error)return res.status(500).json({error:error.message});res.json({ok:true});});
+app.post("/admin/contests/finish", adminAuth, async(req,res)=>{const id=String(req.body?.id||"");const resultText=String(req.body?.result_text||"").trim();if(!id||!resultText)return res.status(400).json({error:"Yarışma ve doğru tahmin gerekli."});const {data,error}=await db.rpc("bot_finish_contest",{p_contest_id:id,p_result_text:resultText});if(error)return res.status(400).json({error:error.message});res.json({ok:true,...(data||{})});});
+app.post("/admin/contests/status",adminAuth,async(req,res)=>{const {id,status}=req.body||{};if(!id||!['active','closed','cancelled'].includes(status))return res.status(400).json({error:"Geçersiz durum."});const {error}=await db.from("bot_prediction_contests").update({status}).eq("id",id);if(error)return res.status(500).json({error:error.message});res.json({ok:true});});
+app.post("/admin/contests/delete",adminAuth,async(req,res)=>{const {error}=await db.from("bot_prediction_contests").delete().eq("id",req.body?.id);if(error)return res.status(500).json({error:error.message});res.json({ok:true});});
+
+app.post("/admin/feature-settings", adminAuth, async(req,res)=>{const b=req.body||{};const entries=[['daily_reward_coins',b.daily_reward_coins],['referral_reward_coins',b.referral_reward_coins]];for(const [setting_key,value] of entries){const n=Number(value);if(!Number.isSafeInteger(n)||n<1||n>100000)return res.status(400).json({error:"Ödül miktarı 1 ile 100000 arasında tam sayı olmalı."});const {error}=await db.from("bot_feature_settings").upsert({setting_key,setting_value:String(n),updated_at:new Date().toISOString()},{onConflict:"setting_key"});if(error)return res.status(500).json({error:error.message});}res.json({ok:true});});
+
 app.post("/setup-webhook", adminAuth, async (_req, res) => {
   try {
     if (!appUrl) return res.status(400).json({ error: "APP_URL Render Environment bölümünde tanımlı değil." });
     const result = await tg("setWebhook", {
       url: `${appUrl}/telegram/webhook`,
       drop_pending_updates: true,
-      allowed_updates: ["message", "callback_query"]
+      allowed_updates: ["message", "callback_query", "chat_member"]
     });
     res.json({ ok: true, telegram: result.result, message: "Telegram webhook bağlantısı kuruldu." });
   } catch (error) {
