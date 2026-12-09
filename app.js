@@ -81,14 +81,12 @@ function render(tab) {
 
   if (tab === "overview") {
     const totalCoins = data.users.reduce((sum, user) => sum + Number(user.balance || 0), 0);
-    const activeMatches = data.matches.filter(m => m.is_active && (m.result_status || "pending") === "pending").length;
-    const completedMatches = data.matches.filter(m => ["won", "lost"].includes(m.result_status)).length;
     c.innerHTML = `
       <div class="grid">
         <div class="card stat"><small>Kullanıcı</small><strong>${data.users.length}</strong></div>
-        <div class="card stat"><small>Aktif maç</small><strong>${activeMatches}</strong></div>
-        <div class="card stat"><small>Sonuçlanan maç</small><strong>${completedMatches}</strong></div>
         <div class="card stat"><small>Toplam kullanıcı jetonu</small><strong>${totalCoins}</strong></div>
+        <div class="card stat"><small>Aktif çekiliş</small><strong>${(data.giveaways || []).filter(x => x.status === "active").length}</strong></div>
+        <div class="card stat"><small>Aktif sosyal görev</small><strong>${(data.tasks || []).filter(x => x.is_active).length}</strong></div>
       </div>
       <div class="card"><h2>Jeton ekle / çıkar</h2>
         <div class="form-grid">
@@ -162,78 +160,6 @@ function render(tab) {
     c.querySelectorAll('[data-cdel]').forEach(b=>b.onclick=async()=>{if(confirm('Yarışma ve tahminler silinsin mi?')){await api('/admin/contests/delete',{id:b.dataset.cdel});await load('contests')}});
   }
 
-  if (tab === "matches") {
-    const pending = data.matches.filter(m => (m.result_status || "pending") === "pending");
-    const completed = data.matches.filter(m => ["won", "lost"].includes(m.result_status));
-    c.innerHTML = `
-      <div class="card">
-        <h2>Maç yayınla / düzenle</h2>
-        <p class="muted">Tek ücret bütün içeriği açar. Ücretsiz seçilirse tahmin, yorum ve oran herkes tarafından görülür.</p>
-        <input id="mid" type="hidden">
-        <label>Maç başlığı<input id="mtitle" placeholder="Örn. Günün Kalesi"></label>
-        <label>Maç adı<input id="mname" placeholder="Örn. Galatasaray - Fenerbahçe"></label>
-        <label>Maç tarihi (isteğe bağlı)<input id="mdate" type="datetime-local"></label>
-        <label>Tahmin<textarea id="prediction" rows="2" placeholder="Örn. 2.5 Gol Üst"></textarea></label>
-        <label>Yorum / analiz<textarea id="comment" rows="4" placeholder="Maç değerlendirmesi..."></textarea></label>
-        <label>Oran<input id="odds" placeholder="Örn. 1.85"></label>
-        <div class="form-grid">
-          <label>İçerik erişimi
-            <select id="priceMode">
-              <option value="free">Ücretsiz – Herkes görsün</option>
-              <option value="paid">Jetonla aç – İçerik gizli olsun</option>
-            </select>
-          </label>
-          <label>Tek seferlik açma bedeli (jeton)<input id="price" type="number" min="1" value="17"></label>
-        </div>
-        <label class="check"><input id="active" type="checkbox" checked> Yayında</label>
-        <p class="muted">Ücretli maçta kullanıcı bir kez ödeme yapar; tahmin, yorum ve oran birlikte açılır. Aynı maç için ikinci kez jeton kesilmez.</p>
-        <button id="saveMatchBtn">Maçı yayınla / kaydet</button>
-        <button class="secondary" id="clearMatchBtn">Formu temizle</button>
-        <p id="msg"></p>
-      </div>
-      <div class="card"><h2>Yayındaki maçlar (${pending.length})</h2>
-        ${pending.map(m => `
-          <div class="item">
-            <b>${esc(m.title)}</b> · ${esc(m.match_name || "")}<br>
-                 <small>${Number(m.coin_price) === 0 ? "Ücretsiz" : `${m.coin_price} jeton · Tüm analiz`} · ${m.is_active ? "Aktif" : "Pasif"}</small>
-            <div class="actions">
-              <button class="secondary" data-edit="${esc(m.id)}">Düzenle</button>
-              <button class="secondary" data-result="won" data-id="${esc(m.id)}">Kazandı</button>
-              <button class="danger" data-result="lost" data-id="${esc(m.id)}">Kaybetti</button>
-              ${m.is_active ? `<button class="secondary" data-deactivate="${esc(m.id)}">Pasife al</button>` : ""}
-            </div>
-          </div>`).join("") || "<p>Yayında maç yok.</p>"}
-      </div>
-      <div class="card"><h2>Sonuçlanan maçlar (${completed.length})</h2>
-        ${completed.map(m => `
-          <div class="item">
-            <b>${esc(m.title)}</b> · ${esc(m.match_name || "")}<br>
-            ${resultLabel(m.result_status)}
-            <small> · ${m.result_updated_at ? new Date(m.result_updated_at).toLocaleString("tr-TR") : ""}</small>
-            <div class="actions">
-              <button class="danger" data-remove-match="${esc(m.id)}">Sil</button>
-            </div>
-          </div>`).join("") || "<p>Henüz sonuçlanan maç yok.</p>"}
-      </div>`;
-
-    $("priceMode").onchange = () => {
-      const free = $("priceMode").value === "free";
-      $("price").disabled = free;
-      if (free) $("price").value = "0";
-      else if (Number($("price").value) === 0) $("price").value = "17";
-    };
-    $("saveMatchBtn").onclick = saveMatch;
-    $("clearMatchBtn").onclick = clearMatch;
-    c.querySelectorAll("[data-edit]").forEach(button => button.onclick = () => editMatch(button.dataset.edit));
-    c.querySelectorAll("[data-deactivate]").forEach(button => button.onclick = () => deactivateMatch(button.dataset.deactivate));
-    c.querySelectorAll("[data-result]").forEach(button => button.onclick = () =>
-      setMatchResult(button.dataset.id, button.dataset.result)
-    );
-    c.querySelectorAll("[data-remove-match]").forEach(button => button.onclick = () =>
-      removeMatch(button.dataset.removeMatch)
-    );
-  }
-
   if (tab === "users") {
     c.innerHTML = `<div class="card"><h2>Kullanıcılar (${data.users.length})</h2>
       <input id="userSearch" placeholder="ID, kullanıcı adı veya isim ara">
@@ -244,24 +170,6 @@ function render(tab) {
         [u.telegram_id, u.username, u.first_name].some(v => String(v || "").toLowerCase().includes(q))
       ));
     };
-  }
-
-  if (tab === "codes") {
-    c.innerHTML = `<div class="card"><h2>Hediye kodu oluştur</h2>
-      <label>Kod<input id="code" placeholder="Örn. HOSGELDIN"></label>
-      <div class="form-grid"><label>Jeton miktarı<input id="cc" type="number" min="1"></label>
-      <label>Kullanım limiti<input id="uses" type="number" min="1" value="1"></label>
-      <label>Son kullanma tarihi (isteğe bağlı)<input id="expiry" type="datetime-local"></label></div>
-      <button id="makeCodeBtn">Kodu oluştur</button><p id="msg"></p></div>
-      <div class="card"><h2>Mevcut kodlar</h2>${data.codes.map(x => `
-        <div class="item"><b>${esc(x.code)}</b> · ${x.coin_amount} jeton · kullanım: ${x.uses_count}/${x.max_uses}
-          · ${x.is_active ? "Aktif" : "Pasif"}
-          <button class="secondary" data-code-toggle="${esc(x.id)}" data-active="${x.is_active ? "true" : "false"}">${x.is_active ? "Pasife al" : "Aktifleştir"}</button>
-        </div>`).join("") || "<p>Henüz kod yok.</p>"}</div>`;
-    $("makeCodeBtn").onclick = makeCode;
-    c.querySelectorAll("[data-code-toggle]").forEach(button =>
-      button.onclick = () => toggleCode(button.dataset.codeToggle, button.dataset.active !== "true")
-    );
   }
 
   if (tab === "settings") {
@@ -305,82 +213,6 @@ async function addCoins() {
   } catch (error) { notice(error.message, true); }
 }
 
-async function saveMatch() {
-  try {
-    const free = $("priceMode").value === "free";
-    const dateValue = $("mdate").value;
-    await api("/admin/matches", {
-      id: $("mid").value || undefined,
-      title: $("mtitle").value,
-      match_name: $("mname").value,
-      prediction: $("prediction").value,
-      analysis_comment: $("comment").value,
-      odds: $("odds").value,
-      coin_price: free ? 0 : Number($("price").value),
-      match_date: dateValue ? new Date(dateValue).toISOString() : null,
-      is_active: $("active").checked
-    });
-    await load("matches");
-    notice("Maç kaydedildi.");
-  } catch (error) { notice(error.message, true); }
-}
-
-function editMatch(id) {
-  const match = data.matches.find(item => String(item.id) === String(id));
-  if (!match) return;
-  $("mid").value = match.id;
-  $("mtitle").value = match.title || "";
-  $("mname").value = match.match_name || "";
-  $("prediction").value = match.prediction || match.locked_content || "";
-  $("comment").value = match.analysis_comment || "";
-  $("odds").value = match.odds || "";
-  $("priceMode").value = Number(match.coin_price) === 0 ? "free" : "paid";
-  $("price").value = match.coin_price ?? 17;
-  $("price").disabled = Number(match.coin_price) === 0;
-  $("mdate").value = match.match_date ? new Date(match.match_date).toISOString().slice(0, 16) : "";
-  $("active").checked = Boolean(match.is_active);
-  window.scrollTo({ top: 0, behavior: "smooth" });
-}
-
-function clearMatch() {
-  $("mid").value = "";
-  $("mtitle").value = "";
-  $("mname").value = "";
-  $("prediction").value = "";
-  $("comment").value = "";
-  $("odds").value = "";
-  $("priceMode").value = "free";
-  $("price").value = "0";
-  $("price").disabled = true;
-  $("mdate").value = "";
-  $("active").checked = true;
-}
-
-async function setMatchResult(id, resultStatus) {
-  const label = resultStatus === "won" ? "KAZANDI" : "KAYBETTİ";
-  if (!confirm(`Bu maçın sonucunu ${label} olarak kaydedip arşive taşıyalım mı?`)) return;
-  try {
-    await api("/admin/matches/result", { id, result_status: resultStatus });
-    await load("matches");
-    notice("Maç sonucu kaydedildi ve sonuçlanan maçlara taşındı.");
-  } catch (error) { alert(error.message); }
-}
-
-async function deactivateMatch(id) {
-  if (!confirm("Bu maç pasife alınsın mı?")) return;
-  try { await api("/admin/matches/delete", { id }); await load("matches"); }
-  catch (error) { alert(error.message); }
-}
-
-async function removeMatch(id) {
-  if (!confirm("Bu sonuçlanmış maç kalıcı olarak silinsin mi? Bu işlem geri alınamaz.")) return;
-  try {
-    await api("/admin/matches/remove", { id });
-    await load("matches");
-    notice("Maç arşivden silindi.");
-  } catch (error) { alert(error.message); }
-}
-
 async function sendBroadcast() {
   const message = $("broadcastText").value.trim();
   if (!message) {
@@ -404,25 +236,6 @@ async function sendBroadcast() {
   }
 }
 
-async function makeCode() {
-  try {
-    const expiry = $("expiry").value;
-    await api("/admin/codes", {
-      code: $("code").value,
-      coins: Number($("cc").value),
-      max_uses: Number($("uses").value),
-      expires_at: expiry ? new Date(expiry).toISOString() : null
-    });
-    await load("codes");
-    notice("Hediye kodu oluşturuldu.");
-  } catch (error) { notice(error.message, true); }
-}
-
-async function toggleCode(id, active) {
-  try { await api("/admin/codes/toggle", { id, is_active: active }); await load("codes"); }
-  catch (error) { alert(error.message); }
-}
-
 async function setupWebhook() {
   try {
     const result = await api("/setup-webhook", {});
@@ -436,4 +249,3 @@ document.querySelectorAll("nav button").forEach(button => {
     load(tab).catch(error => alert(error.message));
   };
 });
-      
