@@ -48,6 +48,31 @@ function resultLabel(status) {
   if (status === "lost") return '<span class="status lost">Kaybetti</span>';
   return '<span class="status pending">Sonuç bekliyor</span>';
 }
+let dailyReport = { date: "", items: [], user_count: 0, total_coins: 0 };
+async function loadDailyReport(date) {
+  try {
+    dailyReport = await api(`/admin/daily-report?date=${encodeURIComponent(date)}`);
+    const summary = $("reportSummary");
+    const rows = $("reportRows");
+    if (!summary || !rows) return;
+    summary.innerHTML = `<div class="card stat"><small>Bekleyen kullanıcı</small><strong>${dailyReport.user_count}</strong></div><div class="card stat"><small>Aktarılacak jeton</small><strong>${dailyReport.total_coins}</strong></div>`;
+    rows.innerHTML = dailyReport.items.map(item => `<div class="item"><b>${esc(item.user?.first_name || "İsimsiz")} ${item.user?.username ? "@" + esc(item.user.username) : ""}</b><br><small>Telegram ID: ${esc(item.user?.telegram_id || "")} · ${item.transactions} ödül hareketi</small><div class="actions"><b>${item.amount} jeton</b><button class="danger" data-transferred="${esc(item.user_id)}" data-amount="${item.amount}">Aktarıldı</button></div></div>`).join("") || "<p>Bu tarih için bekleyen aktarım yok.</p>";
+    rows.querySelectorAll("[data-transferred]").forEach(button => button.onclick = async () => {
+      if (!confirm(`${button.dataset.amount} jeton aktarıldı olarak işaretlensin mi? Kullanıcı rapordan kaldırılacak.`)) return;
+      try {
+        await api("/admin/daily-report/transferred", { date: dailyReport.date, user_id: button.dataset.transferred, amount: Number(button.dataset.amount) });
+        await loadDailyReport(dailyReport.date);
+      } catch (error) { $("reportMsg").textContent = error.message; }
+    });
+  } catch (error) { const target = $("reportMsg"); if (target) target.textContent = error.message; }
+}
+function exportDailyCsv() {
+  const lines = [["Tarih", "Telegram ID", "Kullanıcı", "Jeton", "Hareket sayısı"], ...dailyReport.items.map(x => [dailyReport.date, x.user?.telegram_id || "", x.user?.username || x.user?.first_name || "", x.amount, x.transactions])];
+  const csv = "\ufeff" + lines.map(row => row.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(";")).join("\n");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const a = document.createElement("a"); a.href = url; a.download = `jeton-raporu-${dailyReport.date}.csv`; a.click(); URL.revokeObjectURL(url);
+}
+
 function render(tab) {
   const c = $("content");
   document.querySelectorAll("nav button").forEach(button =>
@@ -77,6 +102,21 @@ function render(tab) {
         `<div class="item">${esc(x.user_id)} · ${x.amount} jeton · ${esc(x.transaction_type)} · ${esc(x.description || "")}</div>`
       ).join("") || "<p>Henüz hareket yok.</p>"}</div>`;
     $("coinBtn").onclick = addCoins;
+  }
+
+  if (tab === "report") {
+    c.innerHTML = `<div class="card"><h2>Günlük jeton aktarım raporu</h2>
+      <p class="muted">Türkiye saatiyle seçilen günün ödül kazançları. Aktarıldı işaretlenen kullanıcı bekleyen listeden çıkar; jeton hareket geçmişi korunur.</p>
+      <div class="form-grid"><label>Rapor tarihi<input id="reportDate" type="date"></label>
+      <div><button id="reportRefresh">Raporu getir</button> <button class="secondary" id="reportCsv">CSV indir</button></div></div>
+      <div id="reportSummary" class="grid"></div><div id="reportRows"></div><p id="reportMsg"></p>
+    </div>`;
+    const date = new Date();
+    const localDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Istanbul" }).format(date);
+    $("reportDate").value = localDate;
+    loadDailyReport(localDate);
+    $("reportRefresh").onclick = () => loadDailyReport($("reportDate").value);
+    $("reportCsv").onclick = exportDailyCsv;
   }
 
   if (tab === "matches") {
@@ -353,4 +393,4 @@ document.querySelectorAll("nav button").forEach(button => {
     load(tab).catch(error => alert(error.message));
   };
 });
-  
+                 
