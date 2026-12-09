@@ -312,6 +312,67 @@ app.get("/admin/data", adminAuth, async (_req, res) => {
   });
 });
 
+// Günlük jeton raporu: yalnızca yeni ödül sistemlerinin tanımlı kazanç türleri sayılır.
+const REPORT_EARNING_TYPES = ["daily_reward", "referral_reward", "task_reward", "contest_reward", "giveaway_reward"];
+function istanbulDateParts(value) {
+  const d = value ? new Date(`${value}T12:00:00+03:00`) : new Date();
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Istanbul", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d);
+  const get = type => parts.find(x => x.type === type)?.value;
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+function istanbulDayBounds(day) {
+  const start = new Date(`${day}T00:00:00+03:00`);
+  const end = new Date(start.getTime() + 86400000);
+  return { start: start.toISOString(), end: end.toISOString() };
+}
+app.get("/admin/daily-report", adminAuth, async (req, res) => {
+  try {
+    const day = istanbulDateParts(req.query.date);
+    const { start, end } = istanbulDayBounds(day);
+    const [tx, transfers] = await Promise.all([
+      db.from("wallet_transactions").select("id,user_id,amount,transaction_type,description,created_at")
+        .gte("created_at", start).lt("created_at", end).gt("amount", 0).in("transaction_type", REPORT_EARNING_TYPES),
+      db.from("daily_coin_transfers").select("user_id,amount,transferred_at").eq("report_date", day)
+    ]);
+    if (tx.error) throw tx.error;
+    if (transfers.error) throw transfers.error;
+    const transferMap = new Map((transfers.data || []).map(x => [String(x.user_id), x]));
+    const grouped = new Map();
+    for (const row of (tx.data || [])) {
+      const key = String(row.user_id);
+      if (transferMap.has(key)) continue;
+      const item = grouped.get(key) || { user_id: key, amount: 0, transactions: 0 };
+      item.amount += Number(row.amount || 0);
+      item.transactions += 1;
+      grouped.set(key, item);
+    }
+    const ids = [...grouped.keys()];
+    let users = [];
+    if (ids.length) {
+      const result = await db.from("bot_users").select("id,telegram_id,username,first_name").in("id", ids);
+      if (result.error) throw result.error;
+      users = result.data || [];
+    }
+    const byId = new Map(users.map(u => [String(u.id), u]));
+    const items = [...grouped.values()].map(x => ({ ...x, user: byId.get(x.user_id) || null }));
+    res.json({ date: day, items, user_count: items.length, total_coins: items.reduce((n, x) => n + x.amount, 0), transferred_count: (transfers.data || []).length });
+  } catch (error) {
+    console.error("DAILY REPORT ERROR:", error);
+    res.status(500).json({ error: error.message || "Günlük rapor alınamadı." });
+  }
+});
+app.post("/admin/daily-report/transferred", adminAuth, async (req, res) => {
+  const day = istanbulDateParts(req.body?.date);
+  const userId = String(req.body?.user_id || "");
+  const amount = Number(req.body?.amount);
+  if (!userId || !Number.isSafeInteger(amount) || amount < 1) return res.status(400).json({ error: "Kullanıcı ve geçerli jeton miktarı gerekli." });
+  const { error } = await db.from("daily_coin_transfers").upsert({
+    report_date: day, user_id: userId, amount, transferred_at: new Date().toISOString()
+  }, { onConflict: "report_date,user_id" });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
 app.post("/admin/coins", adminAuth, async (req, res) => {
   const telegramId = String(req.body?.telegram_id || "").trim();
   const amount = Number(req.body?.amount);
