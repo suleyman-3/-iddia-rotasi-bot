@@ -191,7 +191,7 @@ function render(tab) {
 
   if (tab === "orders") {
     c.innerHTML = `<div class="card"><h2>Ödeme kayıtları</h2>
-      ${data.orders.map(order => `<div class="item">${esc(order.provider_order_id || order.id)} · ${order.amount} ${esc(order.currency)} · ${order.coin_amount} jeton · ${esc(order.status)}</div>`).join("") || "<p>Henüz ödeme kaydı yok. Shopier satışları şimdilik manuel takip ediliyor.</p>"}
+      ${[...(data.orders || []).map(order => ({ label: "Shopier", id: order.provider_order_id || order.id, amount: order.amount, currency: order.currency, coins: order.coin_amount, status: order.status, created_at: order.created_at })), ...(data.starsPayments || []).map(order => ({ label: "Telegram Stars", id: order.telegram_payment_charge_id, amount: order.stars_amount, currency: "Stars", coins: order.coin_amount, status: order.status, created_at: order.created_at }))].map(order => `<div class="item"><b>${esc(order.label)}</b> · ${esc(order.id)} · ${order.amount} ${esc(order.currency)} · ${order.coins} jeton · ${esc(order.status)}<br><small>${order.created_at ? new Date(order.created_at).toLocaleString("tr-TR") : ""}</small></div>`).join("") || "<p>Henüz ödeme kaydı yok. Shopier satışları şimdilik manuel takip ediliyor.</p>"}
     </div>`;
   }
 }
