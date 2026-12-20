@@ -276,8 +276,12 @@ async function handleCallback(query) {
       await tg("answerCallbackQuery", { callback_query_id: query.id, text: "Ödeme ekranı açılıyor..." });
       await tg("sendInvoice", {
         chat_id: query.message.chat.id,
-        title: pack.name,
-        description: `${pack.coins.toLocaleString("tr-TR")} jeton`,
+        title: `${pack.name} · ${pack.coins.toLocaleString("tr-TR")} jeton`,
+        description:
+          `🎁 ${pack.coins.toLocaleString("tr-TR")} jeton hesabına aktarılır.\n\n` +
+          `⭐ Ödeme tutarı: ${pack.stars} Telegram Stars\n` +
+          `🔒 Güvenli Telegram ödemesi\n\n` +
+          `Ödeme onaylandığında jetonların cüzdanına otomatik yüklenir.`,
         payload,
         provider_token: "",
         currency: "XTR",
