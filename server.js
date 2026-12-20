@@ -24,9 +24,9 @@ const adminUser = (process.env.ADMIN_TELEGRAM || "suskunkartal").replace(/^@/, "
 const appUrl = (process.env.APP_URL || "").replace(/\/$/, "");
 
 const packages = [
-  { key: "kesif", name: "Keşif Paketi", coins: 200, url: process.env.SHOPIER_KESIF },
-  { key: "pro", name: "Pro Paket", coins: 500, url: process.env.SHOPIER_PRO },
-  { key: "efsane", name: "Efsane Paket", coins: 1500, url: process.env.SHOPIER_EFSANE }
+  { key: "kesif", name: "Keşif Paketi", coins: 200, stars: 165, url: process.env.SHOPIER_KESIF },
+  { key: "pro", name: "Pro Paket", coins: 500, stars: 329, url: process.env.SHOPIER_PRO },
+  { key: "efsane", name: "Efsane Paket", coins: 1500, stars: 659, url: process.env.SHOPIER_EFSANE }
 ];
 
 const menu = {
@@ -34,7 +34,7 @@ const menu = {
     [{ text: "🪙 Jeton Cüzdanım" }, { text: "🎁 Günlük Ödül" }],
     [{ text: "🎉 Çekilişler" }, { text: "👥 Arkadaşını Davet Et" }],
     [{ text: "📋 Sosyal Görevler" }, { text: "⚽ Tahmin Yarışmaları" }],
-    [{ text: "🛒 Jeton Satın Al" }],
+    [{ text: "⭐ Yıldız Satın Al" }, { text: "🛒 Jeton Satın Al" }],
     [{ text: "🔔 Bildirimler" }, { text: "💬 Destek" }]
   ],
   resize_keyboard: true
@@ -131,6 +131,7 @@ async function handleChannelMemberUpdate(update) {
 }
 
 async function handleMessage(msg) {
+  if (msg?.successful_payment) return; // Ödeme onayı handleSuccessfulPayment içinde ayrı işlenir.
   if (!msg?.chat || msg.chat.type !== "private" || !msg.from) return;
   const chatId = msg.chat.id;
   const text = (msg.text || "").trim();
@@ -224,6 +225,12 @@ async function handleMessage(msg) {
       return;
     }
 
+    if (text === "⭐ Yıldız Satın Al") {
+      const rows = packages.map(p => [{ text: `${p.key === "kesif" ? "🟢" : p.key === "pro" ? "🔵" : "🟡"} ${p.name} · ${p.coins.toLocaleString("tr-TR")} jeton · ${p.stars} Stars`, callback_data: `stars:${p.key}` }]);
+      await say(chatId, "⭐ Telegram Stars ile almak istediğin paketi seç:", { reply_markup: { inline_keyboard: rows } });
+      return;
+    }
+
     if (text === "🛒 Jeton Satın Al") {
       const rows = packages.filter(p => p.url).map(p => [{ text: `${p.name} · ${p.coins} jeton`, url: p.url }]);
       if (!rows.length) {
@@ -259,10 +266,27 @@ async function handleMessage(msg) {
 
 async function handleCallback(query) {
   if (!query?.data || !query.from || !query.message) return;
-  const [action, giveawayId] = String(query.data).split(":");
+  const [action, itemId] = String(query.data).split(":");
   try {
     const user = await findUserByTelegramId(query.from.id);
+    if (action === "stars") {
+      const pack = packages.find(p => p.key === itemId);
+      if (!pack) throw new Error("Paket bulunamadı.");
+      const payload = `stars:${pack.key}:${String(query.from.id)}:${user.id}:${crypto.randomUUID()}`;
+      await tg("answerCallbackQuery", { callback_query_id: query.id, text: "Ödeme ekranı açılıyor..." });
+      await tg("sendInvoice", {
+        chat_id: query.message.chat.id,
+        title: pack.name,
+        description: `${pack.coins.toLocaleString("tr-TR")} jeton`,
+        payload,
+        provider_token: "",
+        currency: "XTR",
+        prices: [{ label: `${pack.name} (${pack.coins} jeton)`, amount: pack.stars }]
+      });
+      return;
+    }
     if (action === "giveaway") {
+      const giveawayId = itemId;
       const { data: giveaway, error: ge } = await db.from("bot_giveaways").select("id,title,ends_at,channel_required,status").eq("id", giveawayId).maybeSingle();
       if (ge) throw ge;
       if (!giveaway || giveaway.status !== "active" || new Date(giveaway.ends_at) <= new Date()) throw new Error("Bu çekiliş sona ermiş.");
@@ -288,9 +312,64 @@ async function handleCallback(query) {
   }
 }
 
+async function handleSuccessfulPayment(msg) {
+  const payment = msg?.successful_payment;
+  if (!payment || !msg.from) return;
+  try {
+    const parts = String(payment.invoice_payload || "").split(":");
+    const [, packageKey, telegramId, userId] = parts;
+    const pack = packages.find(p => p.key === packageKey);
+    if (!pack || telegramId !== String(msg.from.id) || payment.currency !== "XTR" || Number(payment.total_amount) !== pack.stars) {
+      console.error("STARS PAYMENT VALIDATION FAILED", msg.from.id);
+      await say(msg.chat.id, "Ödeme bilgileri doğrulanamadı. Lütfen destek için @" + adminUser + " hesabına yaz.");
+      return;
+    }
+    const result = await db.rpc("bot_apply_telegram_stars_payment", {
+      p_user_id: userId,
+      p_telegram_id: telegramId,
+      p_package_key: pack.key,
+      p_coin_amount: pack.coins,
+      p_stars_amount: pack.stars,
+      p_charge_id: payment.telegram_payment_charge_id,
+      p_payload: payment.invoice_payload
+    });
+    if (result.error) throw result.error;
+    const outcome = result.data || {};
+    if (outcome.success) {
+      await say(msg.chat.id, `✅ <b>Ödemen alındı!</b>\n${pack.coins.toLocaleString("tr-TR")} jeton hesabına eklendi.\nYeni bakiyen: <b>${outcome.balance}</b> jeton.`, { reply_markup: menu });
+    } else if (outcome.duplicate) {
+      const current = await findUserByTelegramId(msg.from.id);
+      await say(msg.chat.id, `Bu ödeme daha önce işlendi.\nCüzdan bakiyen: <b>${current.balance}</b> jeton.`, { reply_markup: menu });
+    } else {
+      throw new Error(outcome.message || "Ödeme kaydedilemedi.");
+    }
+  } catch (error) {
+    console.error("STARS PAYMENT ERROR:", error);
+    await say(msg.chat.id, "Ödemen Telegram tarafından alındı ancak jeton yüklemesi tamamlanamadı. Lütfen tekrar ödeme yapma; destek için @" + adminUser + " hesabına yaz.");
+  }
+}
+
 app.post("/telegram/webhook", async (req, res) => {
   res.sendStatus(200);
   const update = req.body;
+  if (update?.pre_checkout_query) {
+    const q = update.pre_checkout_query;
+    try {
+      const parts = String(q.invoice_payload || "").split(":");
+      const pack = packages.find(p => p.key === parts[1]);
+      const valid = parts[0] === "stars" && parts[2] === String(q.from.id) && pack &&
+        q.currency === "XTR" && Number(q.total_amount) === pack.stars;
+      await tg("answerPreCheckoutQuery", {
+        pre_checkout_query_id: q.id,
+        ok: Boolean(valid),
+        ...(valid ? {} : { error_message: "Ödeme bilgileri doğrulanamadı. Lütfen yeniden deneyin." })
+      });
+    } catch (e) {
+      console.error("PRE-CHECKOUT ERROR:", e);
+      try { await tg("answerPreCheckoutQuery", { pre_checkout_query_id: q.id, ok: false, error_message: "Ödeme doğrulanamadı. Lütfen tekrar deneyin." }); } catch {}
+    }
+  }
+  if (update?.message?.successful_payment) await handleSuccessfulPayment(update.message);
   if (update?.message) await handleMessage(update.message);
   if (update?.callback_query) await handleCallback(update.callback_query);
   if (update?.chat_member) await handleChannelMemberUpdate(update);
@@ -326,11 +405,12 @@ app.get("/admin/data", adminAuth, async (_req, res) => {
     db.from("bot_social_tasks").update({ is_active: false }).eq("is_active", true).not("ends_at", "is", null).lte("ends_at", now),
     db.from("bot_prediction_contests").update({ status: "closed" }).eq("status", "active").lte("closes_at", now)
   ]);
-  const [users, transactions, packagesResult, orders, giveaways, giveawayEntries, tasks, submissions, contests, entries, referrals, featureSettings] = await Promise.all([
+  const [users, transactions, packagesResult, orders, starsPayments, giveaways, giveawayEntries, tasks, submissions, contests, entries, referrals, featureSettings] = await Promise.all([
     db.from("bot_users").select("*").order("created_at", { ascending: false }).limit(500),
     db.from("wallet_transactions").select("*").order("created_at", { ascending: false }).limit(300),
     db.from("shopier_packages").select("*").order("display_order"),
     db.from("payment_orders").select("*").order("created_at", { ascending: false }).limit(200),
+    db.from("telegram_stars_payments").select("*").order("created_at", { ascending: false }).limit(200),
     db.from("bot_giveaways").select("*").order("created_at", { ascending: false }).limit(200),
     db.from("bot_giveaway_entries").select("*,bot_users(telegram_id,username,first_name)").order("created_at", { ascending: false }).limit(2000),
     db.from("bot_social_tasks").select("*").order("created_at", { ascending: false }).limit(200),
@@ -340,13 +420,13 @@ app.get("/admin/data", adminAuth, async (_req, res) => {
     db.from("bot_referrals").select("*,referrer:bot_users!bot_referrals_referrer_user_id_fkey(telegram_id,username,first_name),referred:bot_users!bot_referrals_referred_user_id_fkey(telegram_id,username,first_name)").order("created_at", { ascending: false }).limit(1000),
     db.from("bot_feature_settings").select("setting_key,setting_value")
   ]);
-  const failed = [users, transactions, packagesResult, orders, giveaways, giveawayEntries, tasks, submissions, contests, entries, referrals, featureSettings].find(x => x.error);
+  const failed = [users, transactions, packagesResult, orders, starsPayments, giveaways, giveawayEntries, tasks, submissions, contests, entries, referrals, featureSettings].find(x => x.error);
   if (failed) return res.status(500).json({ error: failed.error.message });
   res.json({
     users: users.data || [],
     transactions: transactions.data || [],
     packages: packagesResult.data || [],
-    orders: orders.data || [], giveaways: giveaways.data || [], giveawayEntries: giveawayEntries.data || [], tasks: tasks.data || [],
+    orders: orders.data || [], starsPayments: starsPayments.data || [], giveaways: giveaways.data || [], giveawayEntries: giveawayEntries.data || [], tasks: tasks.data || [],
     submissions: submissions.data || [], contests: contests.data || [], entries: entries.data || [], referrals: referrals.data || [], featureSettings: featureSettings.data || []
   });
 });
@@ -502,7 +582,7 @@ app.post("/setup-webhook", adminAuth, async (_req, res) => {
     const result = await tg("setWebhook", {
       url: `${appUrl}/telegram/webhook`,
       drop_pending_updates: true,
-      allowed_updates: ["message", "callback_query", "chat_member"]
+      allowed_updates: ["message", "callback_query", "chat_member", "pre_checkout_query"]
     });
     res.json({ ok: true, telegram: result.result, message: "Telegram webhook bağlantısı kuruldu." });
   } catch (error) {
